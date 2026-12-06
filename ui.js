@@ -8,6 +8,7 @@ import { logger } from './logger.js';
 import { openEntryEditor, openEntryTools } from './editor-tools.js';
 import { openRoleTools } from './role-tools.js';
 import { openLibraryTools } from './library-tools.js';
+import { confirmAction, fitDialogViewport, showNotice } from './dialogs.js';
 
 export const UI = {
     // 防抖辅助函数
@@ -176,6 +177,8 @@ export const UI = {
                 closing = false;
             }
             Actions.clearPendingTokenCounts();
+            this._closeBindingDropdown?.();
+            document.getElementById('wb-active-dropdown')?.remove();
             panelEvents.abort();
             panel.remove();
         };
@@ -183,6 +186,7 @@ export const UI = {
         // ESC 快捷键：优先关闭子弹窗，如果没有子弹窗则关闭主面板
         const escHandler = (e) => {
             if (e.key === 'Escape') {
+                if (document.querySelector('.wb-action-dialog[open]')) return;
                 if (document.querySelector('.wb-pro-modal[aria-busy="true"]')) return;
                 const tagMenu = document.querySelector('#wb-gr-tag-menu-overlay, #wb-ms-tag-menu-overlay');
                 if (tagMenu) {
@@ -194,9 +198,12 @@ export const UI = {
                 const openDropdowns = panel.querySelectorAll('.wb-menu-dropdown.show, .wb-ms-dropdown.show');
 
                 if (subOverlays.length > 0 || openDropdowns.length > 0) {
-                    // 有关闭子弹窗或下拉菜单，只关闭这些
-                    subOverlays.forEach(el => el.remove());
-                    openDropdowns.forEach(el => el.classList.remove('show'));
+                    const topOverlay = subOverlays[subOverlays.length - 1];
+                    if (topOverlay) topOverlay.remove();
+                    else {
+                        this._closeBindingDropdown?.();
+                        openDropdowns.forEach(el => el.classList.remove('show'));
+                    }
                 } else {
                     // 没有子弹窗，关闭主面板
                     closePanel();
@@ -437,57 +444,147 @@ export const UI = {
     },
 
     showFirstOpenHintModal() {
-        const overlay = document.createElement('div');
-        overlay.className = 'wb-sort-modal-overlay';
+        return showNotice('操作提示', '在电脑上，按 Esc 可返回上一层或关闭当前弹窗。');
+    },
 
-        overlay.innerHTML = `
-            <div class="wb-sort-modal wb-hint-dialog" role="dialog" aria-modal="true" aria-label="操作提示" style="background:#fff; border-radius:12px; padding:30px; width:400px; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
-                <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:120px; margin-bottom:30px;">
-                    <div style="font-size:16px; font-weight:700; color:#374151; text-align:center; line-height:1.6;">
-                        电脑用户按 <span style="color:#ef4444;">ESC</span> 键可以直接关闭插件任意弹窗
-                    </div>
-                </div>
-                <div style="display:flex; justify-content:center;">
-                    <button class="wb-btn-first-open-hint" style="padding:12px 40px; background:#000000; color:#fff; border:none; border-radius:8px; font-size:14px; font-weight:500; cursor:pointer; transition:background 0.2s;">
-                        已阅
-                    </button>
-                </div>
-            </div>
-        `;
+    attachTagFilter(container, prefix, applyFilters) {
+        const controls = document.createElement('div');
+        controls.className = 'wb-tag-filter-controls';
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = `wb-tag-filter-trigger wb-${prefix}-tag-filter`;
+        trigger.title = '按标签筛选';
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.setAttribute('aria-label', '按标签筛选');
+        trigger.innerHTML = '<i class="fa-solid fa-tag" aria-hidden="true"></i>';
+        const caption = document.createElement('span');
+        caption.className = 'wb-tag-filter-caption';
+        caption.hidden = true;
+        trigger.appendChild(caption);
+        const clear = document.createElement('button');
+        clear.type = 'button';
+        clear.className = 'wb-tag-filter-clear';
+        clear.setAttribute('aria-label', '清除标签筛选');
+        clear.innerHTML = '<i class="fa-solid fa-xmark" aria-hidden="true"></i>';
+        clear.hidden = true;
+        const menuId = `wb-${prefix}-tag-menu-overlay`;
+        trigger.setAttribute('aria-controls', menuId);
+        controls.append(trigger, clear);
+        container.appendChild(controls);
 
-        document.body.appendChild(overlay);
-        this.setupModalPositioning(overlay.querySelector('.wb-sort-modal'), overlay);
+        let activeTag = null;
+        const selectTag = tag => {
+            activeTag = tag;
+            caption.textContent = tag ?? '';
+            caption.hidden = clear.hidden = tag === null;
+            trigger.toggleAttribute('data-filtered', tag !== null);
+            trigger.setAttribute('aria-label', tag === null ? '按标签筛选' : `按标签筛选，当前为「${tag}」`);
+            applyFilters();
+        };
+        clear.onclick = e => {
+            e.stopPropagation();
+            document.getElementById(menuId)?.remove(false);
+            selectTag(null);
+            trigger.focus({ preventScroll: true });
+        };
+        trigger.onclick = e => {
+            e.stopPropagation();
+            const hintKey = '[SillyTavern]世界书管理器-标签筛选提示';
+            if (!localStorage.getItem(hintKey)) {
+                localStorage.setItem(hintKey, 'true');
+                this.showTagFilterHintModal();
+                return;
+            }
 
-        const close = () => overlay.remove();
-        overlay.querySelector('.wb-btn-first-open-hint').onclick = close;
-        overlay.onclick = (e) => { if (e.target === overlay) close(); };
+            const existing = document.querySelector('.wb-tag-menu');
+            if (existing) {
+                const same = trigger.getAttribute('aria-expanded') === 'true';
+                existing.remove(same);
+                if (same) return;
+            }
+            const menu = document.createElement('div');
+            menu.id = menuId;
+            menu.className = `wb-tag-menu wb-${prefix}-tag-menu-overlay`;
+            menu.setAttribute('role', 'group');
+            menu.setAttribute('aria-label', '世界书标签');
+            const tags = [...new Set(Object.values(STATE.metadata || {}).flatMap(item => item.tags || []))].sort();
+            const buttons = [null, ...tags].map(tag => {
+                const option = document.createElement('button');
+                option.type = 'button';
+                option.className = `wb-tag-menu-option wb-${prefix}-tag-option`;
+                option.textContent = tag ?? '全部标签';
+                option.setAttribute('aria-pressed', String(tag === activeTag));
+                option.onclick = () => {
+                    selectTag(tag);
+                    menu.remove();
+                };
+                return option;
+            });
+            menu.append(...buttons);
+            menu.onclick = event => event.stopPropagation();
+            document.body.appendChild(menu);
+            trigger.setAttribute('aria-expanded', 'true');
+
+            const events = new AbortController();
+            const remove = menu.remove.bind(menu);
+            menu.remove = (restoreFocus = true) => {
+                events.abort();
+                trigger.setAttribute('aria-expanded', 'false');
+                remove();
+                if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+            };
+            const viewport = window.visualViewport;
+            const position = event => {
+                if (event?.target instanceof Node && menu.contains(event.target)) return;
+                const { top, right, bottom, width } = trigger.getBoundingClientRect();
+                const viewportTop = viewport?.offsetTop ?? 0;
+                const viewportLeft = viewport?.offsetLeft ?? 0;
+                const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
+                const viewportRight = viewportLeft + (viewport?.width ?? window.innerWidth);
+                if (!width || bottom < viewportTop || top > viewportBottom) {
+                    menu.remove(false);
+                    return;
+                }
+                menu.style.maxWidth = `${Math.max(0, viewportRight - viewportLeft - 16)}px`;
+                const below = Math.max(0, viewportBottom - bottom - 12);
+                const above = Math.max(0, top - viewportTop - 12);
+                const openAbove = below < Math.min(menu.scrollHeight, 280) && above > below;
+                menu.style.maxHeight = `${Math.min(openAbove ? above : below, 280)}px`;
+                menu.style.top = `${openAbove ? top - menu.offsetHeight - 4 : bottom + 4}px`;
+                menu.style.left = `${Math.min(viewportRight - menu.offsetWidth - 8, Math.max(viewportLeft + 8, right - menu.offsetWidth))}px`;
+            };
+            const dismissOutside = event => {
+                if (!menu.contains(event.target) && !controls.contains(event.target)) menu.remove(false);
+            };
+            const { signal } = events;
+            document.addEventListener('pointerdown', dismissOutside, { capture: true, signal });
+            document.addEventListener('focusin', dismissOutside, { signal });
+            window.addEventListener('scroll', position, { capture: true, passive: true, signal });
+            window.addEventListener('resize', position, { passive: true, signal });
+            viewport?.addEventListener('resize', position, { passive: true, signal });
+            viewport?.addEventListener('scroll', position, { passive: true, signal });
+            menu.onkeydown = event => {
+                const { key } = event;
+                if (key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    menu.remove();
+                } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(key)) {
+                    event.preventDefault();
+                    const index = buttons.indexOf(document.activeElement);
+                    const next = key === 'Home' ? 0 : key === 'End' ? buttons.length - 1
+                        : (index + (key === 'ArrowUp' ? -1 : 1) + buttons.length) % buttons.length;
+                    buttons[next].focus();
+                }
+            };
+            position();
+            if (menu.isConnected) (buttons.find(button => button.getAttribute('aria-pressed') === 'true') ?? buttons[0]).focus();
+        };
+        return bookName => activeTag === null || Boolean(STATE.metadata?.[bookName]?.tags?.includes(activeTag));
     },
 
     showTagFilterHintModal() {
-        const overlay = document.createElement('div');
-        overlay.className = 'wb-sort-modal-overlay';
-
-        overlay.innerHTML = `
-            <div class="wb-sort-modal wb-hint-dialog" role="dialog" aria-modal="true" aria-label="标签筛选提示" style="background:#fff; border-radius:12px; padding:30px; width:450px; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
-                <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100px; margin-bottom:25px;">
-                    <div style="font-size:14px; font-weight:600; color:#374151; text-align:center; line-height:1.8;">
-                        若您当前未设置标签分组，可以去【管理世界书】→【自定义】→【管理标签】中为世界书打上标签进行分组，届时您可以直接按标签分组快速筛选世界书
-                    </div>
-                </div>
-                <div style="display:flex; justify-content:center;">
-                    <button class="wb-btn-tag-filter-hint" style="padding:10px 35px; background:#000000; color:#fff; border:none; border-radius:8px; font-size:14px; font-weight:500; cursor:pointer; transition:background 0.2s;">
-                        已阅
-                    </button>
-                </div>
-            </div>
-        `;
-
-        document.body.appendChild(overlay);
-        this.setupModalPositioning(overlay.querySelector('.wb-sort-modal'), overlay);
-
-        const close = () => overlay.remove();
-        overlay.querySelector('.wb-btn-tag-filter-hint').onclick = close;
-        overlay.onclick = (e) => { if (e.target === overlay) close(); };
+        return showNotice('标签筛选提示', '在「管理 → 自定义 → 管理标签」给世界书添加标签，就可以按标签筛选。');
     },
 
     renderBookSelector() {
@@ -525,6 +622,7 @@ export const UI = {
     },
 
     renderBindingView() {
+        this._closeBindingDropdown?.();
         const allNames = STATE.allBookNames;
         const { char, global, chat } = STATE.bindings;
         const view = document.getElementById('wb-view-binding');
@@ -549,7 +647,7 @@ export const UI = {
             dom.innerHTML = `
                 <div class="wb-ms-tags"></div>
                 <div class="wb-ms-dropdown">
-                    <div class="wb-ms-search"><input type="text" placeholder="搜索世界书..."></div>
+                    <div class="wb-ms-search"><input type="search" aria-label="搜索世界书" placeholder="搜索世界书"></div>
                     <div class="wb-ms-list"></div>
                 </div>
             `;
@@ -561,41 +659,12 @@ export const UI = {
             const searchBox = dom.querySelector('.wb-ms-search');
             searchBox.style.position = 'relative';
 
-            // Tag filter button
-            const tagFilter = document.createElement('div');
-            tagFilter.className = 'wb-ms-tag-filter';
-            tagFilter.title = '按标签筛选';
-            tagFilter.innerHTML = '<i class="fa-solid fa-tag"></i>';
-            searchBox.appendChild(tagFilter);
-
-            let currentTag = null;
-
-            const updateTagFilterButton = () => {
-                if (currentTag) {
-                    tagFilter.innerHTML = `<span class="wb-ms-tag-pill">${currentTag}<span class="wb-ms-tag-close">&times;</span></span>`;
-                    const closeEl = tagFilter.querySelector('.wb-ms-tag-close');
-                    if (closeEl) {
-                        closeEl.onclick = (e) => {
-                            e.stopPropagation();
-                            currentTag = null;
-                            updateTagFilterButton();
-                            applyFilters();
-                        };
-                    }
-                } else {
-                    tagFilter.innerHTML = '<i class="fa-solid fa-tag"></i>';
-                }
-            };
-
+            const matchesTag = this.attachTagFilter(searchBox, 'ms', () => applyFilters());
             const applyFilters = () => {
                 const term = inputEl.value.toLowerCase();
-                const metadata = STATE.metadata || {};
                 listEl.querySelectorAll('.wb-ms-item').forEach(item => {
                     const textMatch = item.textContent.toLowerCase().includes(term);
-                    const bookName = item.dataset.value;
-                    const tags = metadata[bookName]?.tags || [];
-                    const tagMatch = !currentTag || tags.includes(currentTag);
-                    item.classList.toggle('hidden', !(textMatch && tagMatch));
+                    item.classList.toggle('hidden', !(textMatch && matchesTag(item.dataset.value)));
                 });
             };
 
@@ -608,7 +677,8 @@ export const UI = {
                         tag.className = 'wb-ms-tag';
                         tag.dataset.val = name;
                         tag.dataset.bindType = dataClass;
-                        tag.innerHTML = `<span>${name}</span><span class="wb-ms-tag-close" style="margin-left:6px;cursor:pointer;font-weight:bold">×</span>`;
+                        tag.innerHTML = '<span></span><span class="wb-ms-tag-close">×</span>';
+                        tag.firstElementChild.textContent = name;
                         tag.querySelector('.wb-ms-tag-close').onclick = (e) => {
                             e.stopPropagation();
                             selectedSet.delete(name);
@@ -642,81 +712,8 @@ export const UI = {
                 }
             };
 
-            const showTagMenu = () => {
-                // 首次点击标签筛选按钮时显示提示
-                const tagFilterHintKey = '[SillyTavern]世界书管理器-标签筛选提示';
-                if (!localStorage.getItem(tagFilterHintKey)) {
-                    localStorage.setItem(tagFilterHintKey, 'true');
-                    this.showTagFilterHintModal();
-                    return;
-                }
-
-                const existingMenu = document.getElementById('wb-ms-tag-menu-overlay');
-                if (existingMenu) {
-                    existingMenu.remove();
-                    return;
-                }
-                const menu = document.createElement('div');
-                menu.id = 'wb-ms-tag-menu-overlay';
-                menu.className = 'wb-ms-tag-menu-overlay';
-                const meta = STATE.metadata || {};
-                const allTags = [...new Set(Object.values(meta).flatMap(m => m.tags || []))].sort();
-                const allOption = document.createElement('div');
-                allOption.className = 'wb-ms-tag-option';
-                allOption.textContent = '全部';
-                allOption.onclick = (e) => {
-                    e.stopPropagation();
-                    currentTag = null;
-                    updateTagFilterButton();
-                    applyFilters();
-                    menu.remove();
-                };
-                menu.appendChild(allOption);
-                allTags.forEach(tag => {
-                    const opt = document.createElement('div');
-                    opt.className = 'wb-ms-tag-option';
-                    opt.textContent = tag;
-                    opt.onclick = (e) => {
-                        e.stopPropagation();
-                        currentTag = tag;
-                        updateTagFilterButton();
-                        applyFilters();
-                        menu.remove();
-                    };
-                    menu.appendChild(opt);
-                });
-                document.body.appendChild(menu);
-                const rect = tagFilter.getBoundingClientRect();
-                menu.style.position = 'fixed';
-                menu.style.top = `${rect.bottom + 4}px`;
-                menu.style.right = `${window.innerWidth - rect.right}px`;
-                menu.style.left = 'auto';
-                const closeMenu = (e) => {
-                    if (!menu.contains(e.target)) {
-                        menu.remove();
-                        document.removeEventListener('click', closeMenu);
-                    }
-                };
-                setTimeout(() => document.addEventListener('click', closeMenu), 0);
-            };
-
-            tagFilter.onclick = (e) => {
-                e.stopPropagation();
-                showTagMenu();
-            };
-
-            tagsEl.onclick = () => {
-                const isVisible = dropEl.classList.contains('show');
-                document.querySelectorAll('.wb-ms-dropdown.show').forEach(el => el.classList.remove('show'));
-                if (!isVisible) {
-                    dropEl.classList.add('show');
-                    // 不自动聚焦，避免移动端弹出虚拟键盘
-                    // const isTouchDevice = window.matchMedia('(pointer: coarse)').matches;
-                    // if (!isTouchDevice) inputEl.focus();
-                }
-            };
+            tagsEl.onclick = () => this.toggleBindingDropdown(dom, tagsEl, dropEl);
             inputEl.oninput = applyFilters;
-            document.addEventListener('click', (e) => { if (!dom.contains(e.target)) dropEl.classList.remove('show'); });
             refresh();
         };
 
@@ -740,7 +737,7 @@ export const UI = {
         dom.innerHTML = `
             <div class="wb-ms-tags"></div>
             <div class="wb-ms-dropdown">
-                <div class="wb-ms-search"><input type="text" placeholder="搜索世界书..."></div>
+                <div class="wb-ms-search"><input type="search" aria-label="搜索世界书" placeholder="搜索世界书"></div>
                 <div class="wb-ms-list"></div>
             </div>
         `;
@@ -753,95 +750,7 @@ export const UI = {
         const searchBox = dom.querySelector('.wb-ms-search');
         searchBox.style.position = 'relative';
 
-        // 标签筛选按钮
-        const tagFilter = document.createElement('div');
-        tagFilter.className = 'wb-ms-tag-filter';
-        tagFilter.title = '按标签筛选';
-        tagFilter.innerHTML = '<i class="fa-solid fa-tag"></i>';
-        searchBox.appendChild(tagFilter);
-
-        let currentTag = null;
-
-        const updateTagFilterButton = () => {
-            if (currentTag) {
-                tagFilter.innerHTML = `<span class="wb-ms-tag-pill">${currentTag}<span class="wb-ms-tag-close">&times;</span></span>`;
-                const closeEl = tagFilter.querySelector('.wb-ms-tag-close');
-                if (closeEl) {
-                    closeEl.onclick = (e) => {
-                        e.stopPropagation();
-                        currentTag = null;
-                        updateTagFilterButton();
-                        applyFilters();
-                    };
-                }
-            } else {
-                tagFilter.innerHTML = '<i class="fa-solid fa-tag"></i>';
-            }
-        };
-
-        const showTagMenu = () => {
-            // 首次点击标签筛选按钮时显示提示
-            const tagFilterHintKey = '[SillyTavern]世界书管理器-标签筛选提示';
-            if (!localStorage.getItem(tagFilterHintKey)) {
-                localStorage.setItem(tagFilterHintKey, 'true');
-                this.showTagFilterHintModal();
-                return;
-            }
-
-            const existingMenu = document.getElementById('wb-ms-tag-menu-overlay');
-            if (existingMenu) {
-                existingMenu.remove();
-                return;
-            }
-            const menu = document.createElement('div');
-            menu.id = 'wb-ms-tag-menu-overlay';
-            menu.className = 'wb-ms-tag-menu-overlay';
-            const meta = STATE.metadata || {};
-            const allTags = [...new Set(Object.values(meta).flatMap(m => m.tags || []))].sort();
-            const allOption = document.createElement('div');
-            allOption.className = 'wb-ms-tag-option';
-            allOption.textContent = '全部';
-            allOption.onclick = (e) => {
-                e.stopPropagation();
-                currentTag = null;
-                updateTagFilterButton();
-                applyFilters();
-                menu.remove();
-            };
-            menu.appendChild(allOption);
-            allTags.forEach(tag => {
-                const opt = document.createElement('div');
-                opt.className = 'wb-ms-tag-option';
-                opt.textContent = tag;
-                opt.onclick = (e) => {
-                    e.stopPropagation();
-                    currentTag = tag;
-                    updateTagFilterButton();
-                    applyFilters();
-                    menu.remove();
-                };
-                menu.appendChild(opt);
-            });
-            document.body.appendChild(menu);
-            const rect = tagFilter.getBoundingClientRect();
-            menu.style.position = 'fixed';
-            menu.style.top = `${rect.bottom + 4}px`;
-            menu.style.right = `${window.innerWidth - rect.right}px`;
-            menu.style.left = 'auto';
-            const closeMenu = (e) => {
-                if (!menu.contains(e.target)) {
-                    menu.remove();
-                    document.removeEventListener('click', closeMenu);
-                }
-            };
-            setTimeout(() => document.addEventListener('click', closeMenu), 0);
-        };
-
-        tagFilter.onclick = (e) => {
-            e.stopPropagation();
-            showTagMenu();
-        };
-
+        const matchesTag = this.attachTagFilter(searchBox, 'ms', () => applyFilters());
         let currentValue = selectedValue || '';
         // 同步容器 value 属性，以便 saveBindings() 可以读取
         container.value = currentValue;
@@ -888,7 +797,7 @@ export const UI = {
                     container.value = currentValue;
                     inputEl.value = '';
                     updateDisplay();
-                    dropEl.classList.remove('show');
+                    this._closeBindingDropdown?.();
                     Actions.saveBindings();
                 };
                 listEl.appendChild(item);
@@ -898,33 +807,67 @@ export const UI = {
 
         const applyFilters = () => {
             const term = inputEl.value.toLowerCase();
-            const metadata = STATE.metadata || {};
             listEl.querySelectorAll('.wb-ms-item').forEach(item => {
                 const textMatch = item.textContent.toLowerCase().includes(term);
-                const bookName = item.dataset.value;
-                const tags = metadata[bookName]?.tags || [];
-                const tagMatch = !currentTag || tags.includes(currentTag);
-                item.classList.toggle('hidden', !(textMatch && tagMatch));
+                item.classList.toggle('hidden', !(textMatch && matchesTag(item.dataset.value)));
             });
         };
 
-        tagsEl.onclick = () => {
-            const isVisible = dropEl.classList.contains('show');
-            document.querySelectorAll('.wb-ms-dropdown.show').forEach(el => el.classList.remove('show'));
-            if (!isVisible) {
-                dropEl.classList.add('show');
-                // 不自动聚焦，避免移动端弹出虚拟键盘
-                // const isTouchDevice = window.matchMedia('(pointer: coarse)').matches;
-                // if (!isTouchDevice) inputEl.focus();
-            }
-        };
-
+        tagsEl.onclick = () => this.toggleBindingDropdown(dom, tagsEl, dropEl);
         inputEl.oninput = applyFilters;
-        document.addEventListener('click', (e) => {
-            if (!dom.contains(e.target)) dropEl.classList.remove('show');
-        });
 
         updateDisplay();
+    },
+
+    trackBookDropdown(dropdown, anchor, close, signal) {
+        const viewport = window.visualViewport;
+        const update = event => {
+            if (event?.target instanceof Node && dropdown.contains(event.target)) return;
+            const rect = anchor.getBoundingClientRect();
+            const viewportTop = viewport?.offsetTop ?? 0;
+            const viewportLeft = viewport?.offsetLeft ?? 0;
+            const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
+            const viewportRight = viewportLeft + (viewport?.width ?? window.innerWidth);
+            const view = anchor.closest('#wb-view-binding')?.getBoundingClientRect();
+            if (!rect.width || rect.bottom <= Math.max(viewportTop, view?.top ?? 0)
+                || rect.top >= Math.min(viewportBottom, view?.bottom ?? viewportBottom)) {
+                close();
+                return;
+            }
+            const below = Math.max(0, viewportBottom - rect.bottom - 12);
+            const above = Math.max(0, rect.top - viewportTop - 12);
+            const openAbove = below < 270 && above > below;
+            const width = Math.min(rect.width, viewportRight - viewportLeft - 16);
+            dropdown.style.width = `${width}px`;
+            dropdown.style.maxHeight = `${Math.min(270, openAbove ? above : below)}px`;
+            dropdown.style.left = `${Math.max(viewportLeft + 8, Math.min(rect.left, viewportRight - width - 8))}px`;
+            dropdown.style.top = `${openAbove ? rect.top - dropdown.offsetHeight - 4 : rect.bottom + 4}px`;
+        };
+        window.addEventListener('scroll', update, { capture: true, passive: true, signal });
+        window.addEventListener('resize', update, { passive: true, signal });
+        viewport?.addEventListener('scroll', update, { passive: true, signal });
+        viewport?.addEventListener('resize', update, { passive: true, signal });
+        update();
+    },
+
+    toggleBindingDropdown(container, trigger, dropdown) {
+        const wasOpen = dropdown.classList.contains('show');
+        this._closeBindingDropdown?.();
+        if (wasOpen) return;
+        dropdown.classList.add('show');
+        const events = new AbortController();
+        const close = () => {
+            events.abort();
+            dropdown.classList.remove('show');
+            document.getElementById('wb-ms-tag-menu-overlay')?.remove(false);
+            this._closeBindingDropdown = undefined;
+        };
+        this._closeBindingDropdown = close;
+        const { signal } = events;
+        document.addEventListener('pointerdown', event => {
+            if (!container.contains(event.target) && !event.target.closest('.wb-tag-menu, .wb-action-dialog')) close();
+        }, { capture: true, signal });
+        this.trackBookDropdown(dropdown, trigger, close, signal);
     },
 
     updateHeaderInfo() {
@@ -1518,10 +1461,10 @@ export const UI = {
                     q('.btn-del').onclick = () => Actions.deleteBookDirectly(bookName);
                     if (isCustomTab) {
                         const tagButton = q('.btn-tag');
-                        if (tagButton) tagButton.onclick = (e) => {
+                        if (tagButton) tagButton.onclick = async (e) => {
                             e.stopPropagation();
-                            if (confirm(`是否将世界书 "${bookName}" 移除标签分组 "${groupName}"？`)) {
-                                Actions.removeTagFromWorldbook(bookName, groupName);
+                            if (await confirmAction({ title: '从分组移除', message: `从「${bookName}」移除标签「${groupName}」。`, confirmLabel: '移除标签' })) {
+                                await Actions.removeTagFromWorldbook(bookName, groupName);
                             }
                         };
                     } else {
@@ -1652,7 +1595,10 @@ export const UI = {
         }
         const update = () => {
             const selectedOpt = originalSelect.options[originalSelect.selectedIndex];
-            trigger.innerHTML = `<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; text-align:left;">${selectedOpt ? selectedOpt.text : '请选择...'}</span>`;
+            const label = document.createElement('span');
+            label.className = 'wb-gr-trigger-caption';
+            label.textContent = selectedOpt?.text ?? '请选择…';
+            trigger.replaceChildren(label);
         };
         update();
         originalSelect.addEventListener('change', update);
@@ -1674,7 +1620,7 @@ export const UI = {
         // 判断是否为位置选择器（位置选择器不需要搜索框和标签筛选）
         const isPositionSelector = selectId.startsWith('wb-pos-');
 
-        let searchBox, searchInput, tagFilter;
+        let searchBox, searchInput, matchesTag;
 
         // 只有非位置选择器才显示搜索框和标签筛选
         if (!isPositionSelector) {
@@ -1682,52 +1628,24 @@ export const UI = {
             searchBox.className = 'wb-gr-search-box';
             searchBox.style.position = 'relative';
             searchInput = document.createElement('input');
+            searchInput.type = 'search';
             searchInput.className = 'wb-gr-search-input';
-            searchInput.placeholder = '搜索世界书...';
+            searchInput.placeholder = '搜索世界书';
+            searchInput.setAttribute('aria-label', '搜索世界书');
             searchInput.onclick = (e) => e.stopPropagation();
             searchBox.appendChild(searchInput);
-
-            // Tag filter button
-            tagFilter = document.createElement('div');
-            tagFilter.className = 'wb-gr-tag-filter';
-            tagFilter.title = '按标签筛选';
-            tagFilter.innerHTML = '<i class="fa-solid fa-tag"></i>';
-            searchBox.appendChild(tagFilter);
+            matchesTag = this.attachTagFilter(searchBox, 'gr', () => applyFilters());
         }
 
         const optionsContainer = document.createElement('div');
         optionsContainer.className = 'wb-gr-options-container';
 
-        let currentTag = null;
-
-        const updateTagFilterButton = () => {
-            if (!tagFilter) return;
-            if (currentTag) {
-                tagFilter.innerHTML = `<span class="wb-gr-tag-pill">${currentTag}<span class="wb-gr-tag-close">&times;</span></span>`;
-                const closeEl = tagFilter.querySelector('.wb-gr-tag-close');
-                if (closeEl) {
-                    closeEl.onclick = (e) => {
-                        e.stopPropagation();
-                        currentTag = null;
-                        updateTagFilterButton();
-                        applyFilters();
-                    };
-                }
-            } else {
-                tagFilter.innerHTML = '<i class="fa-solid fa-tag"></i>';
-            }
-        };
-
         const applyFilters = () => {
             if (!searchInput) return;
             const term = searchInput.value.toLowerCase();
-            const metadata = STATE.metadata || {};
             optionsContainer.querySelectorAll('.wb-gr-option').forEach(o => {
                 const textMatch = o.textContent.toLowerCase().includes(term);
-                const bookName = o.dataset.value;
-                const tags = metadata[bookName]?.tags || [];
-                const tagMatch = !currentTag || tags.includes(currentTag);
-                o.classList.toggle('hidden', !(textMatch && tagMatch));
+                o.classList.toggle('hidden', !(textMatch && matchesTag(o.dataset.value)));
             });
         };
 
@@ -1746,72 +1664,6 @@ export const UI = {
             optionsContainer.appendChild(div);
         };
 
-        const showTagMenu = () => {
-            if (!tagFilter) return;
-            // 首次点击标签筛选按钮时显示提示
-            const tagFilterHintKey = '[SillyTavern]世界书管理器-标签筛选提示';
-            if (!localStorage.getItem(tagFilterHintKey)) {
-                localStorage.setItem(tagFilterHintKey, 'true');
-                this.showTagFilterHintModal();
-                return;
-            }
-
-            const existingMenu = document.getElementById('wb-gr-tag-menu-overlay');
-            if (existingMenu) {
-                existingMenu.remove();
-                return;
-            }
-            const menu = document.createElement('div');
-            menu.id = 'wb-gr-tag-menu-overlay';
-            menu.className = 'wb-gr-tag-menu-overlay';
-            const meta = STATE.metadata || {};
-            const allTags = [...new Set(Object.values(meta).flatMap(m => m.tags || []))].sort();
-            const allOption = document.createElement('div');
-            allOption.className = 'wb-gr-tag-option';
-            allOption.textContent = '全部';
-            allOption.onclick = (e) => {
-                e.stopPropagation();
-                currentTag = null;
-                updateTagFilterButton();
-                applyFilters();
-                menu.remove();
-            };
-            menu.appendChild(allOption);
-            allTags.forEach(tag => {
-                const opt = document.createElement('div');
-                opt.className = 'wb-gr-tag-option';
-                opt.textContent = tag;
-                opt.onclick = (e) => {
-                    e.stopPropagation();
-                    currentTag = tag;
-                    updateTagFilterButton();
-                    applyFilters();
-                    menu.remove();
-                };
-                menu.appendChild(opt);
-            });
-            document.body.appendChild(menu);
-            const rect = tagFilter.getBoundingClientRect();
-            menu.style.position = 'fixed';
-            menu.style.top = `${rect.bottom + 4}px`;
-            menu.style.right = `${window.innerWidth - rect.right}px`;
-            menu.style.left = 'auto';
-            const closeMenu = (e) => {
-                if (!menu.contains(e.target)) {
-                    menu.remove();
-                    document.removeEventListener('click', closeMenu);
-                }
-            };
-            setTimeout(() => document.addEventListener('click', closeMenu), 0);
-        };
-
-        if (tagFilter) {
-            tagFilter.onclick = (e) => {
-                e.stopPropagation();
-                showTagMenu();
-            };
-        }
-
         Array.from(originalSelect.children).forEach(child => {
             if (child.tagName === 'OPTGROUP') {
                 const label = document.createElement('div');
@@ -1829,10 +1681,14 @@ export const UI = {
         dropdown.appendChild(optionsContainer);
         document.body.appendChild(dropdown);
 
-        const rect = triggerElem.getBoundingClientRect();
-        dropdown.style.top = `${rect.bottom + 5}px`;
-        dropdown.style.left = `${rect.left}px`;
-        dropdown.style.width = `${rect.width}px`;
+        const events = new AbortController();
+        const remove = dropdown.remove.bind(dropdown);
+        dropdown.remove = () => {
+            events.abort();
+            document.getElementById('wb-gr-tag-menu-overlay')?.remove(false);
+            remove();
+        };
+        this.trackBookDropdown(dropdown, triggerElem, dropdown.remove, events.signal);
 
         // 只有非位置选择器才设置搜索输入事件
         if (searchInput) {
@@ -1844,13 +1700,12 @@ export const UI = {
             applyFilters();
         }
 
-        const closeHandler = (e) => {
-            if (!dropdown.contains(e.target) && e.target !== triggerElem) {
+        document.addEventListener('pointerdown', event => {
+            if (!dropdown.contains(event.target) && !triggerElem.contains(event.target)
+                && !event.target.closest('.wb-tag-menu, .wb-action-dialog')) {
                 dropdown.remove();
-                document.removeEventListener('click', closeHandler);
             }
-        };
-        setTimeout(() => document.addEventListener('click', closeHandler), 0);
+        }, { capture: true, signal: events.signal });
     },
 
     openSortingModal() {
@@ -2450,7 +2305,9 @@ export const UI = {
 
         const fixAllBtn = overlay.querySelector('#btn-ers-fix-all');
         fixAllBtn.onclick = async () => {
-            if (!confirm(`确定要将 ${badEntries.length} 个条目的「不可递归」设为 True 吗？`)) return;
+            const bookName = STATE.currentBookName;
+            if (!await confirmAction({ title: '批量设为不可递归', message: `将「${bookName}」中的 ${badEntries.length} 个条目设为不可递归。`, confirmLabel: '应用设置' })) return;
+            if (bookName !== STATE.currentBookName) return;
             try {
                 await Actions.batchSetExcludeRecursion(badEntries.map(e => e.uid));
                 toastr.success('已批量更新');
@@ -2774,42 +2631,63 @@ export const UI = {
     },
 
     showDeleteWbConfirmModal(bookName, onConfirm, onDisable) {
+        const opener = document.activeElement;
         const overlay = document.createElement('div');
-        overlay.className = 'wb-sort-modal-overlay';
+        overlay.className = 'wb-sort-modal-overlay wb-viewport-overlay';
         overlay.style.zIndex = '25000';
         overlay.innerHTML = `
-            <div class="wb-sort-modal" id="wb-del-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="wb-cascade-delete-title" style="width:400px; height:auto;">
-                <div class="wb-sort-body" style="padding:20px; text-align:center;">
-                    <div style="font-size:3em; color:#f59e0b; margin-bottom:10px;"><i class="fa-solid fa-triangle-exclamation"></i></div>
-                    <h3 id="wb-cascade-delete-title" style="margin:0 0 10px 0; color:#1f2937;">关联删除</h3>
-                    <p style="color:#4b5563;">是否同时删除角色绑定的主要世界书<br><strong>${bookName}</strong>?</p>
-                    <div style="margin-top:15px; border-top:1px solid #f3f4f6; padding-top:10px;">
-                         <button class="wb-btn-modal btn-disable" style="color:#9ca3af; background:none; border:none; cursor:pointer; text-decoration:underline; font-size:0.9em;">禁用该功能</button>
-                    </div>
+            <section class="wb-sort-modal wb-pro-modal wb-cascade-dialog" id="wb-del-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="wb-cascade-delete-title" aria-describedby="wb-cascade-delete-message">
+                <header class="wb-action-header"><h2 id="wb-cascade-delete-title">关联删除世界书</h2></header>
+                <div class="wb-action-body">
+                    <p id="wb-cascade-delete-message">角色已删除。是否同时永久删除它的主要世界书「<strong data-cascade-book></strong>」？</p>
+                    <button type="button" class="wb-dialog-button" data-cascade-disable>停用关联删除提示</button>
+                    <output role="status"></output>
                 </div>
-                <div class="wb-sort-footer wb-dialog-actions" style="display:flex; justify-content:center; gap:20px;">
-                    <button class="wb-btn-modal btn-cancel" style="padding:8px 25px; border-radius:6px; border:1px solid #000; background:#000; color:#fff; cursor:pointer;">取消</button>
-                    <button class="wb-btn-modal btn-confirm" style="padding:8px 25px; border-radius:6px; border:none; background:#ef4444; color:#fff; cursor:pointer;">删除</button>
-                </div>
-            </div>`;
+                <footer class="wb-action-footer">
+                    <button type="button" class="wb-dialog-button btn-cancel">保留世界书</button>
+                    <button type="button" class="wb-dialog-button wb-dialog-primary wb-dialog-danger btn-confirm">永久删除</button>
+                </footer>
+            </section>`;
         document.body.appendChild(overlay);
-        this.setupModalPositioning(overlay.querySelector('.wb-sort-modal'), overlay);
-        overlay.querySelector('.btn-cancel').onclick = () => overlay.remove();
-        overlay.querySelector('.btn-confirm').onclick = async (e) => {
-            const btn = e.currentTarget;
-            if (btn.disabled) return;
-            btn.disabled = true;
+        fitDialogViewport(overlay);
+        const dialog = overlay.firstElementChild;
+        const cancel = dialog.querySelector('.btn-cancel');
+        const buttons = [...dialog.querySelectorAll('button')];
+        let saving = false;
+        dialog.querySelector('[data-cascade-book]').textContent = bookName;
+        const remove = overlay.remove.bind(overlay);
+        overlay.remove = () => {
+            if (saving) return;
+            remove();
+            opener?.focus({ preventScroll: true });
+        };
+        const apply = async (action, message) => {
+            if (saving) return;
+            saving = true;
+            dialog.setAttribute('aria-busy', 'true');
+            buttons.forEach(button => { button.disabled = true; });
             try {
-                await onConfirm();
-                toastr.success(`已删除世界书：${bookName}`);
+                await action();
+                if (message) toastr.success(message);
+                saving = false;
                 overlay.remove();
             } catch (err) {
-                logger.error('Cascade delete failed:', err);
-                toastr.error(`删除世界书失败：${err?.message || err}`);
-                btn.disabled = false;
+                dialog.querySelector('output').textContent = `操作失败。${err?.message || err}`;
+            } finally {
+                saving = false;
+                dialog.removeAttribute('aria-busy');
+                buttons.forEach(button => { button.disabled = false; });
             }
         };
-        overlay.querySelector('.btn-disable').onclick = () => { onDisable(); overlay.remove(); };
+        cancel.onclick = () => overlay.remove();
+        dialog.querySelector('.btn-confirm').onclick = () => apply(onConfirm, `已删除世界书「${bookName}」。`);
+        dialog.querySelector('[data-cascade-disable]').onclick = () => apply(onDisable);
+        dialog.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            overlay.remove();
+        });
+        cancel.focus({ preventScroll: true });
     },
 
     showBindingDetailsModal(bookName, bindInfo) {
@@ -2955,138 +2833,250 @@ export const UI = {
     },
     
     openCustomGroupModal() {
+        if (document.getElementById('wb-custom-group-modal')) return;
+        const opener = document.activeElement;
         const overlay = document.createElement('div');
-        overlay.className = 'wb-sort-modal-overlay';
+        overlay.className = 'wb-sort-modal-overlay wb-viewport-overlay';
         overlay.style.zIndex = '25000';
-
-        let searchTerm = '';
-        let filterPrimary = true; 
-        const isDarkTheme = document.body.getAttribute('data-theme') === 'dark';
-        const tagPalette = isDarkTheme
-            ? [['rgba(100, 210, 255, 0.20)', '#8FD6FF'], ['rgba(48, 209, 88, 0.20)', '#7EE787'],
-               ['rgba(255, 105, 180, 0.20)', '#FF9CC8'], ['rgba(255, 214, 10, 0.18)', '#FFE066'],
-               ['rgba(191, 90, 242, 0.22)', '#E8CDFA']]
-            : [['#bae6fd', '#1f2937'], ['#bbf7d0', '#1f2937'], ['#fbcfe8', '#1f2937'],
-               ['#fef08a', '#1f2937'], ['#e9d5ff', '#1f2937']];
-
         overlay.innerHTML = `
-            <div class="wb-sort-modal wb-tag-dialog" id="wb-custom-group-modal" role="dialog" aria-modal="true" aria-labelledby="wb-tag-title" style="width:600px; background:var(--SmartThemeBlurTintColor, #1f2937);">
-                <div style="padding:15px 20px;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
-                        <h3 id="wb-tag-title" style="margin:0; font-size:1.1em; color:#111827;">自定义分组管理</h3>
-                        <button class="wb-dialog-icon btn-close-custom" type="button" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            <section class="wb-sort-modal wb-pro-modal wb-tag-dialog" id="wb-custom-group-modal" role="dialog" aria-modal="true" aria-labelledby="wb-tag-title">
+                <header class="wb-sort-header wb-tag-header">
+                    <button class="wb-dialog-icon" type="button" data-tag-back aria-label="返回分组列表" hidden><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button>
+                    <div><h2 id="wb-tag-title">自定义分组</h2><p class="wb-dialog-subtitle" data-tag-book></p></div>
+                    <button class="wb-dialog-icon btn-close-custom" type="button" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                </header>
+                <div class="wb-tag-browse">
+                    <div class="wb-tag-controls">
+                        <input type="search" class="wb-dialog-input" id="custom-search-input" placeholder="搜索世界书" aria-label="搜索世界书">
+                        <label><input type="checkbox" id="custom-filter-primary" checked> 隐藏已设为主书的世界书</label>
                     </div>
-                    <div style="display:flex; flex-direction:column; gap:10px;">
-                        <div style="position:relative;">
-                            <input type="text" id="custom-search-input" placeholder="🔍 搜索世界书..." style="width:100%; padding:8px 15px; padding-left:15px; border-radius:15px; border:1px solid var(--SmartThemeBorderColor, gray); background:rgba(0,0,0,0.2); color:inherit;">
-                        </div>
-                        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:var(--SmartThemeBodyColor, #d1d5db); font-size:0.9em;">
-                            <input type="checkbox" id="custom-filter-primary" ${filterPrimary ? 'checked' : ''}> 过滤掉主要世界书
-                        </label>
+                    <ul class="wb-tag-list" id="custom-list-container" aria-label="世界书列表"></ul>
+                    <div class="wb-sort-footer wb-tag-pages" role="group" aria-label="世界书分页">
+                        <button class="wb-dialog-button" type="button" data-tag-page="-1">上一页</button>
+                        <span data-tag-page-count aria-live="polite"></span>
+                        <button class="wb-dialog-button" type="button" data-tag-page="1">下一页</button>
                     </div>
                 </div>
-                <div class="wb-sort-body wb-tag-list" id="custom-list-container" style="padding:15px; display:flex; flex-direction:column; gap:8px;"></div>
-            </div>
-        `;
-
+                <div class="wb-tag-edit" hidden>
+                    <div class="wb-tag-edit-scroll">
+                        <section aria-labelledby="wb-current-tags">
+                            <div class="wb-tag-section-head"><h4 id="wb-current-tags">分组标签</h4><span data-tag-count></span></div>
+                            <ul class="wb-tag-chips" aria-label="已有标签"></ul>
+                        </section>
+                        <form id="wb-add-tag-form" novalidate>
+                            <label class="wb-action-field"><span>新标签</span><input class="wb-dialog-input" name="tag" placeholder="输入标签名称" aria-describedby="wb-tag-status"></label>
+                        </form>
+                        <output id="wb-tag-status" role="status"></output>
+                    </div>
+                    <footer class="wb-sort-footer wb-tag-footer">
+                        <span class="wb-tag-limit">每本世界书最多 5 个标签</span>
+                        <button type="submit" form="wb-add-tag-form" class="wb-dialog-button wb-dialog-primary" data-add-tag>添加标签</button>
+                    </footer>
+                </div>
+            </section>`;
+        const box = overlay.firstElementChild;
+        const find = selector => box.querySelector(selector);
+        const title = find('#wb-tag-title');
+        const browse = find('.wb-tag-browse');
+        const back = find('[data-tag-back]');
+        const closeButton = find('.btn-close-custom');
+        const editor = find('.wb-tag-edit');
+        const list = find('#custom-list-container');
+        const search = find('#custom-search-input');
+        const filter = find('#custom-filter-primary');
+        const pages = find('.wb-tag-pages');
+        const previous = find('[data-tag-page="-1"]');
+        const next = find('[data-tag-page="1"]');
+        const pageCount = find('[data-tag-page-count]');
+        const tagBook = find('[data-tag-book]');
+        const tagCount = find('[data-tag-count]');
+        const tags = find('.wb-tag-chips');
+        const form = find('#wb-add-tag-form');
+        const input = form.elements.namedItem('tag');
+        const add = find('[data-add-tag]');
+        const status = find('#wb-tag-status');
+        const pageSize = 24;
+        let currentBook = null;
+        let page = 0;
+        let browseScroll = 0;
+        let saving = false;
         document.body.appendChild(overlay);
-        this.setupModalPositioning(overlay.querySelector('.wb-sort-modal'), overlay);
+        fitDialogViewport(overlay);
 
-        const listContainer = overlay.querySelector('#custom-list-container');
-        const searchInput = overlay.querySelector('#custom-search-input');
-        const filterCheck = overlay.querySelector('#custom-filter-primary');
+        const bookTags = name => STATE.metadata[name]?.tags || [];
+        const refreshBooks = () => STATE.allBookNames.map(name => {
+            const labels = bookTags(name);
+            return {
+                name, searchText: name.toLowerCase(), labels,
+                isPrimary: Boolean(STATE.boundBooksSet[name]?.primary?.length),
+            };
+        }).sort((a, b) => b.labels.length - a.labels.length || a.labels.join('').localeCompare(b.labels.join('')) || a.name.localeCompare(b.name));
 
+        let books = refreshBooks();
         const renderList = () => {
-            listContainer.innerHTML = '';
-
-            let items = STATE.allBookNames.map(name => {
-                const meta = STATE.metadata[name] || {};
-                const tags = meta.tags || [];
-                const bindInfo = STATE.boundBooksSet[name] || { primary: [] };
-                const isPrimary = bindInfo.primary.length > 0;
-                return { name, tags, isPrimary };
+            const query = search.value.trim().toLowerCase();
+            const matches = books.filter(book => (!filter.checked || !book.isPrimary) && book.searchText.includes(query));
+            const pageTotal = Math.max(1, Math.ceil(matches.length / pageSize));
+            page = Math.min(page, pageTotal - 1);
+            const rows = matches.slice(page * pageSize, (page + 1) * pageSize).map(book => {
+                const row = document.createElement('li');
+                row.className = 'wb-tag-row';
+                const detail = document.createElement('div');
+                const name = document.createElement('strong');
+                name.textContent = book.name;
+                detail.append(name);
+                if (book.labels.length || book.isPrimary) {
+                    const labels = document.createElement('div');
+                    labels.className = 'wb-tag-labels';
+                    for (const text of [...book.labels, ...(book.isPrimary ? ['主书'] : [])]) {
+                        const label = document.createElement('span');
+                        label.textContent = text;
+                        labels.append(label);
+                    }
+                    detail.append(labels);
+                }
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'wb-dialog-button';
+                button.dataset.book = book.name;
+                button.textContent = '编辑标签';
+                row.append(detail, button);
+                return row;
             });
+            if (!rows.length) {
+                const empty = document.createElement('li');
+                empty.className = 'wb-dialog-empty';
+                empty.textContent = '没有符合条件的世界书。';
+                rows.push(empty);
+            }
+            list.replaceChildren(...rows);
+            list.scrollTop = 0;
+            pages.hidden = pageTotal === 1;
+            tagBook.textContent = `共 ${matches.length} 本世界书`;
+            pageCount.textContent = `${page + 1} / ${pageTotal} 页 · ${matches.length} 本`;
+            previous.disabled = page === 0;
+            next.disabled = page + 1 === pageTotal;
+        };
 
-            items = items.filter(item => {
-                if (searchTerm && !item.name.toLowerCase().includes(searchTerm.toLowerCase())) return false;
-                if (filterPrimary) { if (item.isPrimary) return false; }
+        const renderEditor = () => {
+            const labels = bookTags(currentBook);
+            tagBook.textContent = currentBook;
+            tagCount.textContent = `${labels.length} / 5`;
+            input.disabled = add.disabled = labels.length >= 5;
+            const rows = labels.map(text => {
+                const row = document.createElement('li');
+                const label = document.createElement('span');
+                label.textContent = text;
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'wb-dialog-button wb-tag-remove';
+                button.dataset.removeTag = text;
+                button.setAttribute('aria-label', `移除标签 ${text}`);
+                button.textContent = '移除';
+                row.append(label, button);
+                return row;
+            });
+            if (!rows.length) {
+                const empty = document.createElement('li');
+                empty.className = 'wb-dialog-empty';
+                empty.textContent = '还没有标签。';
+                rows.push(empty);
+            }
+            tags.replaceChildren(...rows);
+        };
+
+        const saveTag = async (update, success) => {
+            saving = true;
+            back.disabled = closeButton.disabled = add.disabled = true;
+            editor.setAttribute('aria-busy', 'true');
+            try {
+                await update();
+                books = refreshBooks();
+                STATE.isManageDirty = true;
+                status.textContent = success;
                 return true;
-            });
+            } catch (error) {
+                status.textContent = `保存标签失败。${error.message}`;
+                return false;
+            } finally {
+                saving = false;
+                back.disabled = closeButton.disabled = false;
+                editor.removeAttribute('aria-busy');
+                renderEditor();
+            }
+        };
 
-            items.sort((a, b) => {
-                if (a.tags.length !== b.tags.length) return b.tags.length - a.tags.length;
-                const tagsStrA = a.tags.join('');
-                const tagsStrB = b.tags.join('');
-                if (tagsStrA !== tagsStrB) return tagsStrA.localeCompare(tagsStrB);
-                return a.name.localeCompare(b.name);
-            });
-
-            if (items.length === 0) {
-                listContainer.innerHTML = '<div style="text-align:center; color:#9ca3af; padding:20px;">没有符合条件的世界书</div>';
+        list.onclick = event => {
+            const button = event.target.closest('button[data-book]');
+            if (!button) return;
+            currentBook = button.dataset.book;
+            browseScroll = list.scrollTop;
+            title.textContent = '编辑标签';
+            browse.hidden = true;
+            editor.hidden = back.hidden = false;
+            input.value = status.textContent = '';
+            renderEditor();
+            back.focus();
+        };
+        back.onclick = () => {
+            const name = currentBook;
+            currentBook = null;
+            title.textContent = '自定义分组';
+            editor.hidden = back.hidden = true;
+            browse.hidden = false;
+            renderList();
+            list.scrollTop = browseScroll;
+            const button = [...list.querySelectorAll('button[data-book]')].find(control => control.dataset.book === name);
+            (button ?? search).focus({ preventScroll: true });
+        };
+        input.oninput = () => { status.textContent = ''; };
+        form.onsubmit = async event => {
+            event.preventDefault();
+            if (saving) return;
+            const text = input.value.trim();
+            const labels = bookTags(currentBook);
+            if (!text || labels.includes(text) || labels.length >= 5) {
+                status.textContent = !text ? '请输入标签名称。' : labels.includes(text) ? '这个标签已经存在。' : '每本世界书最多有 5 个标签。';
                 return;
             }
-
-            items.forEach(item => {
-                let tagsHtml = '';
-                item.tags.forEach((tag, idx) => {
-                    const [bg, fg] = tagPalette[idx % 5];
-                    tagsHtml += `<span style="background:${bg}; color:${fg}; font-size:0.8em; padding:3px 8px; border-radius:12px; margin-right:6px; display:inline-block; cursor:pointer; font-weight:600;" class="wb-tag-badge" data-book="${item.name}" data-idx="${idx}" title="点击删除该标签">${tag}</span>`;
-                });
-
-                const cardHtml = `
-                    <div class="wb-manage-card" style="display:flex; justify-content:space-between; align-items:center; padding:12px 15px; margin:0; border:1px solid var(--SmartThemeBorderColor, rgba(255,255,255,0.1)); border-radius:8px; background:rgba(0,0,0,0.15);">
-                        <div class="wb-tag-item-name" style="font-weight:bold; color:var(--SmartThemeBodyColor, #e5e7eb); flex:1; font-size:1.05em;" title="${item.name}">
-                            ${item.name}
-                            ${item.isPrimary ? '<span style="font-size:0.7em; color:#ef4444; margin-left:5px; font-weight:normal;">[主要]</span>' : ''}
-                        </div>
-                        <div class="wb-tag-item-actions">
-                            <div class="wb-tag-badges">${tagsHtml}</div>
-                            <button class="wb-dialog-icon wb-icon-action btn-add-tag" type="button" data-book="${item.name}" aria-label="添加标签"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i></button>
-                        </div>
-                    </div>
-                `;
-                listContainer.insertAdjacentHTML('beforeend', cardHtml);
-            });
-
-            listContainer.querySelectorAll('.btn-add-tag').forEach(btn => {
-                btn.onclick = async () => {
-                    const bookName = btn.dataset.book;
-                    const meta = STATE.metadata[bookName] || {};
-                    const currentTags = meta.tags || [];
-
-                    if (currentTags.length >= 5) return toastr.warning("每个世界书最多只能添加 5 个标签！");
-                    const newTag = prompt(`为 ${bookName} 添加新标签:\n(当前已添加 ${currentTags.length}/5 个)`);
-                    if (newTag && newTag.trim()) {
-                        const trimmedTag = newTag.trim();
-                        if (currentTags.includes(trimmedTag)) return toastr.warning("该标签已存在！");
-                        await Actions.addCustomTag(bookName, trimmedTag);
-                        renderList(); 
-                    }
-                };
-            });
-
-            listContainer.querySelectorAll('.wb-tag-badge').forEach(badge => {
-                badge.onclick = async () => {
-                    const bookName = badge.dataset.book;
-                    const index = parseInt(badge.dataset.idx);
-                    if (confirm(`确定要移除标签 "${badge.innerText}" 吗？`)) {
-                        await Actions.removeCustomTag(bookName, index);
-                        renderList(); 
-                    }
-                };
-            });
+            if (await saveTag(() => Actions.addCustomTag(currentBook, text), '标签已添加。')) {
+                input.value = '';
+                if (input.disabled) back.focus();
+                else input.focus({ preventScroll: true });
+            }
         };
-
-        searchInput.oninput = (e) => { searchTerm = e.target.value; renderList(); };
-        filterCheck.onchange = (e) => { filterPrimary = e.target.checked; renderList(); };
+        tags.onclick = async event => {
+            const button = event.target.closest('button[data-remove-tag]');
+            if (!button || saving) return;
+            const tag = button.dataset.removeTag;
+            if (!await confirmAction({ title: '移除标签', message: `从「${currentBook}」移除标签「${tag}」。`, confirmLabel: '移除标签' })) return;
+            await saveTag(() => Actions.removeTagFromWorldbook(currentBook, tag), '标签已移除。');
+            back.focus();
+        };
+        const resetPage = () => { page = 0; renderList(); };
+        search.oninput = this.debounce(resetPage, 120);
+        filter.onchange = resetPage;
+        previous.onclick = () => { page--; renderList(); };
+        next.onclick = () => { page++; renderList(); };
+        const remove = overlay.remove.bind(overlay);
+        overlay.remove = () => {
+            if (saving) return;
+            remove();
+            const manageSearch = document.getElementById('wb-manage-search');
+            if (STATE.manageTab === 'custom' && manageSearch) this.renderManageView(manageSearch.value);
+            opener?.focus({ preventScroll: true });
+        };
+        closeButton.onclick = () => overlay.remove();
+        overlay.onclick = event => { if (event.target === overlay) overlay.remove(); };
+        box.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            if (saving) return;
+            if (currentBook) back.click();
+            else overlay.remove();
+        });
         renderList();
-
-        const close = () => {
-            overlay.remove();
-            if (STATE.manageTab === 'custom') this.renderManageView(document.getElementById('wb-manage-search').value);
-        };
-        overlay.querySelector('.btn-close-custom').onclick = close;
-        overlay.onclick = (e) => { if(e.target === overlay) close(); };
+        closeButton.focus({ preventScroll: true });
     },
 
     initTooltips() {
@@ -3216,10 +3206,8 @@ export const UI = {
             if (!card) return;
             const uid = STATE.entries[Number(card.dataset.index)]?.uid;
 
-            if (e.target.classList.contains('btn-delete')) {
-                if (confirm("确定要删除此条目吗？")) {
-                    Actions.deleteEntry(uid);
-                }
+            if (e.target.closest('.btn-delete')) {
+                if (uid !== undefined) void Actions.deleteEntry(uid);
             } else if (e.target.closest('.btn-preview')) {
                 const entry = STATE.entries.find(e => e.uid === uid);
                 if (entry) openEntryEditor(entry, e.target.closest('.btn-preview'));

@@ -1,5 +1,6 @@
 import { Actions } from './actions.js';
 import { STATE } from './state.js';
+import { confirmAction, fitDialogViewport } from './dialogs.js';
 
 const ACTIONS = [
     ['enable', '启用条目'], ['disable', '禁用条目'],
@@ -207,22 +208,6 @@ function renderReplaceExamples(list, examples) {
     }));
 }
 
-function fitReplaceViewport(overlay) {
-    const viewport = window.visualViewport;
-    if (!viewport) return;
-    const events = new AbortController();
-    const update = () => {
-        overlay.style.setProperty('--wb-replace-height', `${viewport.height}px`);
-        overlay.style.setProperty('--wb-replace-top', `${viewport.offsetTop}px`);
-    };
-    update();
-    const options = { passive: true, signal: events.signal };
-    viewport.addEventListener('resize', update, options);
-    viewport.addEventListener('scroll', update, options);
-    const remove = overlay.remove.bind(overlay);
-    overlay.remove = () => { events.abort(); remove(); };
-}
-
 export function openEntryTools(ui, mode, selectedIds, trigger) {
     const bookName = STATE.currentBookName;
     if (!bookName) return toastr.warning('请先选择一本世界书。');
@@ -233,16 +218,14 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
         : new Set(selectedIds);
     const heading = replacing ? '查找和替换' : mode === 'transfer' ? '复制或移动条目' : '批量修改条目';
     const overlay = document.createElement('div');
-    overlay.className = replacing ? 'wb-sort-modal-overlay wb-replace-overlay' : 'wb-sort-modal-overlay';
+    overlay.className = `wb-sort-modal-overlay ${replacing ? 'wb-replace-overlay' : 'wb-entry-tools-overlay'}`;
     overlay.innerHTML = `
-        <section class="wb-sort-modal wb-pro-modal ${replacing ? 'wb-replace-dialog' : ''}" role="dialog" aria-modal="true" aria-labelledby="wb-entry-tools-heading">
-            ${replacing ? `
-                <div class="wb-sort-header wb-replace-header">
-                    <div><h2 id="wb-entry-tools-heading"></h2><p data-scope></p></div>
-                    <button class="wb-dialog-icon" type="button" data-close aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
-                </div>
-            ` : '<div class="wb-sort-header"><strong id="wb-entry-tools-heading"></strong><button class="wb-btn-rect" type="button" data-close>关闭</button></div>'}
-            <div class="wb-sort-body wb-pro-body ${replacing ? 'wb-replace-body' : ''}">
+        <section class="wb-sort-modal wb-pro-modal ${replacing ? 'wb-replace-dialog' : 'wb-entry-tools-dialog'}" role="dialog" aria-modal="true" aria-labelledby="wb-entry-tools-heading">
+            <div class="wb-sort-header ${replacing ? 'wb-replace-header' : 'wb-entry-tools-header'}">
+                <div><h2 id="wb-entry-tools-heading"></h2><p data-scope></p></div>
+                <button class="wb-dialog-icon" type="button" data-close aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            </div>
+            <div class="wb-sort-body wb-pro-body ${replacing ? 'wb-replace-body' : 'wb-entry-tools-body'}">
                 <form class="wb-pro-form ${replacing ? 'wb-replace-form' : ''}" id="wb-entry-tools-form">
                     ${replacing ? `
                         <div class="wb-pro-fields wb-replace-fields">
@@ -266,7 +249,7 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
                                 </div>
                             </section>
                         </fieldset>
-                    ` : `<div class="wb-pro-status" data-scope></div>` + (mode === 'transfer' ? `
+                    ` : mode === 'transfer' ? `
                         <div class="wb-pro-actions">
                             <label><input type="radio" name="transfer" value="copy" checked>复制</label>
                             <label><input type="radio" name="transfer" value="move">移动</label>
@@ -283,12 +266,12 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
                             <label data-outlet hidden>出口名称<input class="wb-input-dark" name="outlet"></label>
                         </div>
                         <div class="wb-pro-status" data-order-info hidden>在同一插入位置内调整，保留未选条目的相对顺序。</div>
-                    `)}
+                    `}
                     <output class="wb-pro-status ${replacing ? 'wb-replace-result' : ''}" data-result aria-live="polite"></output>
                     ${replacing ? '<ul class="wb-replace-preview" data-preview aria-label="替换示例" hidden></ul>' : ''}
                 </form>
             </div>
-            <div class="wb-sort-footer wb-pro-actions ${replacing ? 'wb-replace-footer' : ''}">
+            <div class="wb-sort-footer wb-pro-actions ${replacing ? 'wb-replace-footer' : 'wb-entry-tools-footer'}">
                 ${replacing ? '<button class="wb-btn-rect" type="button" data-preview-toggle>预览替换</button>' : ''}
                 <button class="wb-btn-rect" type="submit" form="wb-entry-tools-form" data-apply>保存修改</button>
             </div>
@@ -318,6 +301,7 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
     close.onclick = dismiss;
     overlay.onclick = e => { if (e.target === overlay) dismiss(); };
     document.body.appendChild(overlay);
+    fitDialogViewport(overlay);
     box.addEventListener('keydown', e => {
         if (e.key !== 'Escape') return;
         e.stopPropagation();
@@ -325,7 +309,6 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
     });
 
     if (replacing) {
-        fitReplaceViewport(overlay);
         apply.textContent = '应用替换';
         apply.disabled = true;
         const previewList = box.querySelector('[data-preview]');
@@ -437,7 +420,16 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
                 if (!target || (move && target === bookName)) throw new Error('请选择有效的目标世界书。');
                 const uids = STATE.entries.filter(entry => selected.has(String(entry.uid))).map(entry => entry.uid);
                 if (!uids.length) throw new Error('所选条目已不在当前世界书中。');
-                if (move && !confirm(`将 ${uids.length} 条从「${bookName}」移动到「${target}」？`)) return;
+                if (move) {
+                    if (!await confirmAction({
+                        title: '移动条目',
+                        message: `将 ${uids.length} 条从「${bookName}」移动到「${target}」。`,
+                        confirmLabel: `移动 ${uids.length} 条`,
+                    })) return;
+                    if (STATE.currentBookName !== bookName || STATE.entries !== original) {
+                        throw new Error('当前条目列表已变化，请重新选择要移动的条目。');
+                    }
+                }
                 const count = await Actions.transferEntries(bookName, uids, target, move);
                 toastr.success(`已${move ? '移动' : '复制'} ${count ?? uids.length} 条到「${target}」。`);
             } else {
@@ -447,7 +439,15 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
                 if (!count) throw new Error('所选条目已不在当前世界书中。');
                 let next;
                 if (action === 'delete') {
-                    if (!confirm(`从「${bookName}」删除已选的 ${count} 条？`)) return;
+                    if (!await confirmAction({
+                        title: '批量删除条目',
+                        message: `从「${bookName}」删除已选的 ${count} 条。`,
+                        confirmLabel: `删除 ${count} 条`,
+                        danger: true,
+                    })) return;
+                    if (STATE.currentBookName !== bookName || STATE.entries !== current) {
+                        throw new Error('当前条目列表已变化，请重新选择要删除的条目。');
+                    }
                     next = current.filter(entry => !selected.has(String(entry.uid)));
                 } else if (ORDER_ACTIONS.has(action)) {
                     next = orderSelection(current, selected, action);
@@ -493,10 +493,12 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
             if (completed) {
                 ui.syncEntrySelection();
                 dismiss();
+            } else if (!replacing) {
+                apply.focus({ preventScroll: true });
             }
         }
     };
-    (replacing ? close : form.querySelector('input:not([type=radio]), select') ?? close).focus({ preventScroll: replacing });
+    close.focus({ preventScroll: true });
 }
 
 export function openEntryEditor(entry, trigger) {
@@ -514,7 +516,7 @@ export function openEntryEditor(entry, trigger) {
     overlay.innerHTML = `
         <section class="wb-content-popup wb-entry-editor" role="dialog" aria-modal="true" aria-labelledby="wb-entry-editor-title">
             <div class="wb-entry-editor-header">
-                <h2 class="wb-popup-header" id="wb-entry-editor-title"></h2>
+                <div><h2 class="wb-popup-header" id="wb-entry-editor-title"></h2><p class="wb-dialog-subtitle" data-entry-book></p></div>
                 <button type="button" class="wb-entry-editor-close" aria-label="关闭条目编辑器"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             </div>
             <div class="wb-entry-editor-tabs" role="tablist" aria-label="条目编辑">
@@ -532,22 +534,24 @@ export function openEntryEditor(entry, trigger) {
                 </div>
                 <div class="wb-entry-editor-pane" id="wb-entry-editor-settings" role="tabpanel" aria-labelledby="wb-entry-editor-settings-tab" hidden>
                     <fieldset class="wb-entry-editor-group">
-                        <legend>触发规则</legend>
+                        <legend>触发条件</legend>
                         <div class="wb-entry-editor-grid">
+                            <label class="wb-entry-editor-field wb-entry-editor-wide"><span>次要关键词</span><textarea name="keysecondary" class="wb-input-dark" rows="3"></textarea><small>每行一个关键词</small></label>
+                            <label class="wb-entry-editor-check wb-entry-editor-wide"><input type="checkbox" name="selective"> 启用次要关键词</label>
+                            <label class="wb-entry-editor-field wb-entry-editor-wide">次要关键词逻辑<select name="selectiveLogic" class="wb-input-dark"><option value="0">至少匹配一个</option><option value="3">全部匹配</option><option value="1">不能全部匹配</option><option value="2">全部不匹配</option></select></label>
                             <label class="wb-entry-editor-field">触发策略<select name="strategy" class="wb-input-dark"><option value="constant">蓝灯</option><option value="selective">绿灯</option><option value="vectorized">向量化</option></select></label>
                             <label class="wb-entry-editor-field">扫描深度<input type="number" name="scanDepth" min="0" max="1000" step="1" class="wb-input-dark" placeholder="沿用全局设置"></label>
-                            <label class="wb-entry-editor-field">次要关键词<textarea name="keysecondary" class="wb-input-dark" rows="3" placeholder="每行一个"></textarea></label>
-                            <label class="wb-entry-editor-field">次要关键词逻辑<select name="selectiveLogic" class="wb-input-dark"><option value="0">至少匹配一个</option><option value="3">全部匹配</option><option value="1">不能全部匹配</option><option value="2">全部不匹配</option></select></label>
-                            <label class="wb-entry-editor-check"><input type="checkbox" name="selective"> 启用次要关键词</label>
                             <label class="wb-entry-editor-check"><input type="checkbox" name="useProbability"> 按概率激活</label>
                             <label class="wb-entry-editor-field">激活概率 (%)<input type="number" name="probability" min="0" max="100" step="any" class="wb-input-dark"></label>
                         </div>
                     </fieldset>
                     <fieldset class="wb-entry-editor-group">
-                        <legend>插入设置</legend>
+                        <legend>插入位置</legend>
                         <div class="wb-entry-editor-grid">
-                            <label class="wb-entry-editor-field">@D 消息角色<select name="role" class="wb-input-dark">${optionMarkup(ROLES)}</select></label>
-                            <label class="wb-entry-editor-field">Outlet 出口名称<input name="outletName" class="wb-input-dark"></label>
+                            <label class="wb-entry-editor-field">位置<select name="position" class="wb-input-dark">${optionMarkup(POSITIONS)}</select></label>
+                            <label class="wb-entry-editor-field" data-entry-insert="4">消息角色<select name="role" class="wb-input-dark">${optionMarkup(ROLES)}</select></label>
+                            <label class="wb-entry-editor-field" data-entry-insert="4">插入深度<input type="number" name="depth" min="0" step="1" class="wb-input-dark"></label>
+                            <label class="wb-entry-editor-field" data-entry-insert="7">出口名称<input name="outletName" class="wb-input-dark"></label>
                         </div>
                     </fieldset>
                     <fieldset class="wb-entry-editor-group">
@@ -571,12 +575,13 @@ export function openEntryEditor(entry, trigger) {
             </div>
             <div class="wb-popup-footer wb-entry-editor-footer">
                 <button type="button" class="btn-cancel wb-entry-editor-cancel">取消</button>
-                <button type="button" class="btn-save wb-entry-editor-save">保存</button>
+                <button type="button" class="btn-save wb-entry-editor-save">保存条目</button>
             </div>
         </section>
     `;
     const popup = overlay.firstElementChild;
     popup.querySelector('#wb-entry-editor-title').textContent = entry.comment || '未命名条目';
+    popup.querySelector('[data-entry-book]').textContent = bookName;
     const tabs = [...popup.querySelectorAll('[role="tab"]')];
     const panes = [...popup.querySelectorAll('[role="tabpanel"]')];
     const scroll = popup.querySelector('.wb-entry-editor-scroll');
@@ -607,7 +612,7 @@ export function openEntryEditor(entry, trigger) {
             tabs[next].focus();
         };
     });
-    const defaults = { selectiveLogic: 0, role: 0, probability: 100, selective: true, useProbability: true };
+    const defaults = { position: 1, depth: 4, selectiveLogic: 0, role: 0, probability: 100, selective: true, useProbability: true };
     const dirty = new Set();
     for (const field of popup.querySelectorAll('[name]')) {
         const name = field.name;
@@ -620,6 +625,18 @@ export function openEntryEditor(entry, trigger) {
         field.addEventListener('input', () => dirty.add(field));
         field.addEventListener('change', () => dirty.add(field));
     }
+    const insertPosition = popup.querySelector('[name="position"]');
+    const insertDepth = popup.querySelector('[name="depth"]');
+    const insertRole = popup.querySelector('[name="role"]');
+    const outletName = popup.querySelector('[name="outletName"]');
+    const syncInsertFields = () => {
+        popup.querySelectorAll('[data-entry-insert]').forEach(label => { label.hidden = insertPosition.value !== label.dataset.entryInsert; });
+        insertDepth.required = insertPosition.value === '4';
+        outletName.required = insertPosition.value === '7';
+    };
+    insertPosition.addEventListener('change', syncInsertFields);
+    syncInsertFields();
+    fitDialogViewport(overlay);
     const remove = overlay.remove.bind(overlay);
     let saving = false;
     overlay.remove = () => {
@@ -653,8 +670,16 @@ export function openEntryEditor(entry, trigger) {
             return;
         }
         const patch = {};
+        if (dirty.has(insertPosition)) {
+            if (insertPosition.value === '4') {
+                dirty.add(insertDepth);
+                dirty.add(insertRole);
+            }
+            if (insertPosition.value === '7') dirty.add(outletName);
+        }
         for (const field of dirty) {
             const name = field.name;
+            if (field.closest('[data-entry-insert][hidden]')) continue;
             if (!field.validity.valid) {
                 showTab(panes.indexOf(field.closest('[role="tabpanel"]')));
                 field.reportValidity();
@@ -695,7 +720,7 @@ export function openEntryEditor(entry, trigger) {
         } finally {
             saving = false;
             saveButton.disabled = false;
-            saveButton.textContent = '保存';
+            saveButton.textContent = '保存条目';
             panes.forEach(pane => { pane.inert = false; });
             popup.removeAttribute('aria-busy');
         }

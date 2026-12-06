@@ -3,6 +3,7 @@ import { world_info } from '../../../world-info.js';
 import { API, invalidateBoundBooksCache, mergePrimaryWorld, persistSettings } from './api.js';
 import { Actions } from './actions.js';
 import { STATE } from './state.js';
+import { fitDialogViewport } from './dialogs.js';
 
 const PAGE_SIZE = 20;
 let saving = false;
@@ -137,11 +138,12 @@ async function applyRoleOperation(avatars, operation, books, retainPrevious) {
     return { changed, failures };
 }
 
-function createPicker(section, find, createRow, change) {
+function createPicker(section, find, createRow, change, emptyText) {
     const query = section.querySelector('input');
     const rows = section.querySelector('.wb-pro-picker');
     const previous = section.querySelector('[data-page="-1"]');
     const next = section.querySelector('[data-page="1"]');
+    const pager = section.querySelector('.wb-role-pages');
     const label = section.querySelector('[data-page-label]');
     let page = 0;
     const refresh = () => {
@@ -149,9 +151,9 @@ function createPicker(section, find, createRow, change) {
         const pages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
         page = Math.min(page, pages - 1);
         const nodes = results.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(item => {
-            const { key, title, summary, checked, single } = createRow(item);
+            const { key, title, summary, checked, single, tooltip } = createRow(item);
             const line = document.createElement('label');
-            line.className = 'wb-pro-row';
+            line.className = 'wb-pro-row wb-role-row';
             const input = document.createElement('input');
             input.type = single ? 'radio' : 'checkbox';
             if (single) input.name = 'wb-role-book';
@@ -159,7 +161,12 @@ function createPicker(section, find, createRow, change) {
             input.checked = checked;
             input.onchange = () => change(key, input.checked);
             const detail = document.createElement('span');
-            detail.textContent = title;
+            detail.className = 'wb-role-row-copy';
+            const name = document.createElement('span');
+            name.className = 'wb-role-row-title';
+            name.textContent = title;
+            name.title = tooltip || title;
+            detail.append(name);
             if (summary) {
                 const small = document.createElement('small');
                 small.textContent = summary;
@@ -169,14 +176,25 @@ function createPicker(section, find, createRow, change) {
             return line;
         });
         rows.replaceChildren(...nodes);
-        if (!nodes.length) rows.textContent = '没有匹配项';
-        label.textContent = (page + 1) + ' / ' + pages + ' · ' + results.length + ' 项';
+        if (!nodes.length) {
+            const empty = document.createElement('p');
+            empty.className = 'wb-role-empty';
+            empty.textContent = emptyText(query.value.trim());
+            rows.append(empty);
+        }
+        label.textContent = '第 ' + (page + 1) + ' / ' + pages + ' 页';
+        pager.hidden = pages === 1;
         previous.disabled = page === 0;
         next.disabled = page + 1 === pages;
     };
-    previous.onclick = () => { page--; refresh(); };
-    next.onclick = () => { page++; refresh(); };
-    query.addEventListener('input', () => { page = 0; refresh(); });
+    const goTo = index => {
+        page = index;
+        refresh();
+        rows.scrollTop = 0;
+    };
+    previous.onclick = () => goTo(page - 1);
+    next.onclick = () => goTo(page + 1);
+    query.addEventListener('input', () => goTo(0));
     return refresh;
 }
 
@@ -185,55 +203,72 @@ export async function openRoleTools(UI) {
     const opener = document.activeElement;
     const overlay = document.createElement('div');
     overlay.id = 'wb-role-tools';
-    overlay.className = 'wb-sort-modal-overlay';
-    const pages = '<div class="wb-pro-controls"><button type="button" data-page="-1">上一页</button><span data-page-label></span><button type="button" data-page="1">下一页</button></div>';
+    overlay.className = 'wb-sort-modal-overlay wb-role-overlay';
+    const pages = label => `<div class="wb-role-pages" role="group" aria-label="${label}" hidden>
+        <button type="button" class="wb-btn-rect" data-page="-1">上一页</button>
+        <span data-page-label aria-live="polite"></span>
+        <button type="button" class="wb-btn-rect" data-page="1">下一页</button>
+    </div>`;
     overlay.innerHTML = `
-        <div class="wb-sort-modal wb-pro-modal" role="dialog" aria-modal="true" aria-labelledby="wb-role-tools-title" tabindex="-1">
-            <div class="wb-sort-header">
-                <span id="wb-role-tools-title">角色世界书绑定</span>
-                <button type="button" class="wb-btn-black" data-close>关闭</button>
+        <div class="wb-sort-modal wb-pro-modal wb-role-dialog" role="dialog" aria-modal="true" aria-labelledby="wb-role-tools-title" tabindex="-1">
+            <div class="wb-sort-header wb-role-header">
+                <div>
+                    <h2 id="wb-role-tools-title">角色世界书绑定</h2>
+                    <p class="wb-role-summary wb-role-targets" data-role-targets hidden></p>
+                </div>
+                <button type="button" class="wb-dialog-icon" aria-label="关闭" data-close><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             </div>
-            <div class="wb-sort-body wb-pro-body">
-                <fieldset>
-                    <legend>选择角色</legend>
-                    <section data-roles>
-                        <input type="search" aria-label="搜索角色" placeholder="搜索角色名或文件名">
-                        <div class="wb-pro-picker"></div>
-                        ${pages}
+            <div class="wb-role-steps" role="group" aria-label="绑定步骤">
+                <button type="button" data-role-step="roles" aria-pressed="true" aria-controls="wb-role-characters">选择角色</button>
+                <button type="button" data-role-step="operation" aria-pressed="false" aria-controls="wb-role-operation" disabled>绑定方式</button>
+            </div>
+            <div class="wb-sort-body wb-pro-body wb-role-body">
+                <fieldset class="wb-role-section" id="wb-role-characters" data-role-pane="roles" aria-label="选择角色">
+                    <section class="wb-role-picker" data-roles>
+                        <input type="search" class="wb-role-input" aria-label="搜索角色" placeholder="搜索角色名或文件名">
+                        <div class="wb-pro-picker wb-role-list" role="group" aria-label="可选角色"></div>
+                        ${pages('角色分页')}
                     </section>
-                    <div class="wb-pro-controls">
-                        <span data-selection></span>
-                        <button type="button" data-select-page>选择本页</button>
-                        <button type="button" data-clear-roles>清空选择</button>
+                    <div class="wb-role-actions">
+                        <button type="button" class="wb-btn-rect" data-select-page>选择本页</button>
+                        <button type="button" class="wb-btn-rect" data-clear-roles>清空选择</button>
                     </div>
                 </fieldset>
-                <fieldset>
-                    <legend>绑定操作</legend>
-                    <label>操作
-                        <select data-operation>
-                            <option value="primary">设置主要世界书</option>
+                <fieldset class="wb-role-section" id="wb-role-operation" data-role-pane="operation" aria-label="绑定方式" hidden>
+                    <label class="wb-role-operation-label" for="wb-role-mode">绑定操作</label>
+                    <div class="wb-role-select">
+                        <select class="wb-role-input wb-role-operation" id="wb-role-mode" data-operation>
+                            <option value="primary">设置为主要世界书</option>
                             <option value="clear">解除主要世界书</option>
                             <option value="add">添加附加世界书</option>
                             <option value="remove">移除附加世界书</option>
                         </select>
-                    </label>
-                    <label class="wb-pro-row" data-retain-label><input type="checkbox" data-retain checked> 将原主书保留为附加世界书</label>
-                    <section data-books>
-                        <input type="search" aria-label="搜索世界书" placeholder="搜索世界书">
-                        <div class="wb-pro-picker"></div>
-                        ${pages}
-                        <div data-book-selection></div>
+                        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                    </div>
+                    <label class="wb-role-retain" data-retain-label><input type="checkbox" data-retain checked> 把原来的主书保留为附加书</label>
+                    <section class="wb-role-picker" data-books>
+                        <input type="search" class="wb-role-input" aria-label="搜索世界书" placeholder="搜索世界书">
+                        <div class="wb-pro-picker wb-role-list" role="group" aria-label="可选世界书"></div>
+                        ${pages('世界书分页')}
+                        <div class="wb-role-summary" data-book-selection aria-live="polite"></div>
                     </section>
+                    <p class="wb-role-summary wb-role-current-books" data-current-books hidden></p>
+                    <ul class="wb-role-failures" data-failures hidden></ul>
                 </fieldset>
-                <p class="wb-pro-status" data-status role="status"></p>
-                <ul data-failures hidden></ul>
             </div>
-            <div class="wb-sort-footer wb-pro-controls">
-                <button type="button" class="wb-btn-rect" data-retry hidden>重试附加书保存</button>
-                <button type="button" class="wb-btn-rect" data-apply disabled>保存绑定</button>
+            <div class="wb-sort-footer wb-role-footer">
+                <p class="wb-pro-status" data-status role="status" hidden></p>
+                <div class="wb-role-footer-actions">
+                    <strong class="wb-role-summary wb-role-footer-count" data-selection aria-live="polite"></strong>
+                    <button type="button" class="wb-btn-rect" data-role-back hidden>返回选择角色</button>
+                    <button type="button" class="wb-dialog-button wb-dialog-primary" data-role-next disabled>选择绑定方式</button>
+                    <button type="button" class="wb-btn-rect" data-retry hidden>重试附加书保存</button>
+                    <button type="button" class="wb-btn-rect" data-apply disabled hidden>保存绑定</button>
+                </div>
             </div>
         </div>`;
     document.body.appendChild(overlay);
+    fitDialogViewport(overlay);
     const $ = selector => overlay.querySelector(selector);
     const dialog = $('[role="dialog"]');
     const close = () => {
@@ -262,10 +297,17 @@ export async function openRoleTools(UI) {
     const roles = new Set();
     const books = new Set();
     const operation = $('[data-operation]');
+    const body = $('.wb-role-body');
+    const steps = [...overlay.querySelectorAll('[data-role-step]')];
+    const panes = [...overlay.querySelectorAll('[data-role-pane]')];
+    const scrollPositions = new Map();
+    let currentStep = 'roles';
     let cards;
     let roleIndex;
     let auxiliary;
     let library = [];
+    let loadingLibrary = true;
+    let libraryError = '';
     let retry = [];
 
     const readRoleIndex = () => {
@@ -279,35 +321,75 @@ export async function openRoleTools(UI) {
     readRoleIndex();
 
     const updateButtons = () => {
+        const selectingRoles = currentStep === 'roles';
         $('[data-clear-roles]').disabled = saving || !roles.size;
         $('[data-select-page]').disabled = saving || !overlay.querySelector('[data-roles] .wb-pro-picker input');
+        steps[0].disabled = saving;
+        steps[1].disabled = saving || !roles.size;
+        $('[data-role-next]').disabled = saving || !roles.size;
+        $('[data-role-next]').hidden = !selectingRoles;
+        $('[data-role-back]').disabled = saving;
+        $('[data-role-back]').hidden = selectingRoles;
+        $('[data-selection]').hidden = !selectingRoles;
+        $('[data-role-targets]').hidden = selectingRoles;
+        $('[data-status]').hidden = selectingRoles;
+        $('[data-apply]').hidden = selectingRoles;
         $('[data-apply]').disabled = saving || retry.length > 0 || !roles.size || (operation.value !== 'clear' && !books.size);
-        $('[data-retry]').hidden = !retry.length;
+        $('[data-retry]').hidden = selectingRoles || !retry.length;
         $('[data-retry]').disabled = saving;
         $('[data-close]').disabled = saving;
-        $('[data-selection]').textContent = '已选 ' + roles.size + ' 个角色';
-        $('[data-book-selection]').textContent = '已选 ' + books.size + ' 本世界书';
-        if (roles.size === 1) {
-            const extras = auxiliaryBooks(auxiliary.get(roleFilename(roles.values().next().value)));
-            if (extras.length) {
-                const remaining = extras.length > 4 ? ' 等 ' + extras.length + ' 本' : '';
-                $('[data-selection]').textContent += ' · 当前附加书 ' + extras.slice(0, 4).join('、') + remaining;
-            }
-        }
+        const selectedRoles = '已选 ' + roles.size + ' 个角色';
+        $('[data-selection]').textContent = selectedRoles;
+        $('[data-role-targets]').textContent = selectedRoles;
+        const bookSelection = $('[data-book-selection]');
+        bookSelection.textContent = '已选 ' + books.size + ' 本';
+        const currentBooks = $('[data-current-books]');
+        const extras = roles.size === 1 ? auxiliaryBooks(auxiliary.get(roleFilename(roles.values().next().value))) : [];
+        const remaining = extras.length > 4 ? ' 等 ' + extras.length + ' 本' : '';
+        currentBooks.textContent = extras.length ? '当前附加书：' + extras.slice(0, 4).join('、') + remaining : '';
+        currentBooks.hidden = !extras.length || operation.value === 'remove';
         for (const field of overlay.querySelectorAll('fieldset')) field.disabled = saving;
+    };
+    const showStep = step => {
+        if (saving || step === currentStep || (step === 'operation' && !roles.size)) return;
+        const oldList = $('[data-role-pane="' + currentStep + '"] .wb-role-list');
+        scrollPositions.set(currentStep, { body: body.scrollTop, list: oldList.scrollTop });
+        currentStep = step;
+        for (const pane of panes) pane.hidden = pane.dataset.rolePane !== step;
+        for (const button of steps) button.setAttribute('aria-pressed', String(button.dataset.roleStep === step));
+        updateButtons();
+        const restore = scrollPositions.get(step);
+        body.scrollTop = restore?.body ?? 0;
+        $('[data-role-pane="' + step + '"] .wb-role-list').scrollTop = restore?.list ?? 0;
+        $('[data-role-step="' + step + '"]').focus({ preventScroll: true });
+    };
+    for (const button of steps) button.onclick = () => showStep(button.dataset.roleStep);
+    $('[data-role-next]').onclick = () => showStep('operation');
+    $('[data-role-back]').onclick = () => showStep('roles');
+    const clearSaveResult = () => {
+        if (retry.length) return;
+        $('[data-status]').textContent = '';
+        const details = $('[data-failures]');
+        details.hidden = true;
+        details.replaceChildren();
     };
     const updateRoles = createPicker($('[data-roles]'),
         term => term ? roleIndex.filter(role => role.search.includes(term)) : roleIndex,
-        ({ avatar, name, fileName }) => ({
-            key: avatar, title: name, checked: roles.has(avatar),
-            summary: avatar + ' · 主书 ' + (primaryBook(cards.get(avatar)) || '无') + ' · 附加书 ' + auxiliaryBooks(auxiliary.get(fileName)).length + ' 本',
-        }),
+        ({ avatar, name, fileName }) => {
+            const primary = primaryBook(cards.get(avatar));
+            const count = auxiliaryBooks(auxiliary.get(fileName)).length;
+            return {
+                key: avatar, title: name, tooltip: avatar, checked: roles.has(avatar),
+                summary: (primary ? '主书 ' + primary : '未设置主书') + ' · 附加书 ' + count + ' 本',
+            };
+        },
         (avatar, checked) => {
             if (checked) roles.add(avatar);
             else roles.delete(avatar);
             if (operation.value === 'remove') updateBooks();
+            clearSaveResult();
             updateButtons();
-        });
+        }, term => term ? '没有找到匹配的角色。' : '当前没有可绑定的角色。');
     const updateBooks = createPicker($('[data-books]'), term => {
         let names = library;
         if (operation.value === 'remove') {
@@ -324,7 +406,15 @@ export async function openRoleTools(UI) {
         if (operation.value === 'primary') books.clear();
         if (checked) books.add(name);
         else books.delete(name);
+        clearSaveResult();
         updateButtons();
+    }, term => {
+        if (operation.value === 'remove') {
+            if (!roles.size) return '先选择要移除附加书的角色。';
+            return term ? '没有找到匹配的附加书。' : '所选角色没有附加书。';
+        }
+        if (loadingLibrary) return '正在读取世界书…';
+        return libraryError || (term ? '没有找到匹配的世界书。' : '书库里还没有世界书。');
     });
 
     $('[data-clear-roles]').onclick = () => {
@@ -332,12 +422,14 @@ export async function openRoleTools(UI) {
         books.clear();
         updateRoles();
         updateBooks();
+        clearSaveResult();
         updateButtons();
     };
     $('[data-select-page]').onclick = () => {
         for (const checkbox of overlay.querySelectorAll('[data-roles] .wb-pro-picker input')) roles.add(checkbox.value);
         updateRoles();
         if (operation.value === 'remove') updateBooks();
+        clearSaveResult();
         updateButtons();
     };
     $('[data-roles] input[type="search"]').addEventListener('input', updateButtons);
@@ -348,11 +440,13 @@ export async function openRoleTools(UI) {
         $('[data-retain-label]').hidden = operation.value !== 'primary';
         $('[data-books]').hidden = operation.value === 'clear';
         updateBooks();
+        clearSaveResult();
         updateButtons();
     };
+    $('[data-retain]').onchange = clearSaveResult;
 
     async function save(retryOnly) {
-        if (saving) return;
+        if (saving || currentStep !== 'operation') return;
         const selected = [...roles];
         const selectedBooks = [...books];
         const mode = operation.value;
@@ -374,7 +468,11 @@ export async function openRoleTools(UI) {
             const failed = new Set(result.failures.map(failure => failure.avatar));
             const success = [...result.changed].filter(avatar => !failed.has(avatar)).length;
             retry = result.failures.flatMap(failure => failure.retry ? [failure.retry] : []);
-            $('[data-status]').textContent = '已保存 ' + success + ' 个 · 无变化 ' + (attempts - success - failed.size) + ' 个 · 未完整保存 ' + failed.size + ' 个';
+            const unchanged = attempts - success - failed.size;
+            const statusParts = ['已保存 ' + success + ' 个'];
+            if (unchanged) statusParts.push(unchanged + ' 个无需修改');
+            if (failed.size) statusParts.push(failed.size + ' 个未完整保存');
+            $('[data-status]').textContent = statusParts.join(' · ');
             const details = $('[data-failures]');
             details.replaceChildren(...result.failures.slice(0, PAGE_SIZE).map(failure => {
                 const item = document.createElement('li');
@@ -382,6 +480,7 @@ export async function openRoleTools(UI) {
                 return item;
             }));
             details.hidden = !failed.size;
+            if (!details.hidden) details.scrollIntoView({ block: 'nearest' });
             invalidateBoundBooksCache();
             STATE.isManageDirty = true;
             await Actions.refreshAllContext();
@@ -399,13 +498,17 @@ export async function openRoleTools(UI) {
     }
     $('[data-apply]').onclick = () => { void save(false); };
     $('[data-retry]').onclick = () => { void save(true); };
+    updateRoles();
+    updateBooks();
+    updateButtons();
     try {
         library = (await API.getAllBookNames()).sort((a, b) => a.localeCompare(b))
             .map(name => ({ name, search: name.toLocaleLowerCase() }));
     } catch (error) {
-        $('[data-status]').textContent = '读取世界书失败。' + error.message;
+        libraryError = '读取世界书失败。' + error.message;
     }
-    updateRoles();
+    loadingLibrary = false;
+    if (!overlay.isConnected) return;
     updateBooks();
     updateButtons();
 }

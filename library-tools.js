@@ -1,13 +1,26 @@
 import { Actions } from './actions.js';
 import { API } from './api.js';
+import { confirmAction } from './dialogs.js';
 import { STATE } from './state.js';
 
 const PAGE_SIZE = 45;
 const DETAIL_LIMIT = 20;
 const FIELD_LABELS = new Map(Object.entries({
-    comment: '标题', content: '正文', key: '主关键词', keysecondary: '次要关键词',
-    disable: '启停', constant: '蓝灯', vectorized: '向量化', position: '插入位置',
-    depth: '深度', role: '注入角色', order: '顺序', probability: '触发概率',
+    comment: '标题', content: '正文', key: '主要关键词', keysecondary: '次要关键词',
+    disable: '启用状态', constant: '蓝灯状态', vectorized: '向量化触发', position: '插入位置',
+    depth: '插入深度', role: '消息角色', order: '插入顺序', outletName: '出口名称',
+    selective: '启用次要关键词', selectiveLogic: '次要关键词逻辑',
+    useProbability: '按概率激活', probability: '激活概率',
+    excludeRecursion: '不被递归激活', preventRecursion: '不触发其他条目', delayUntilRecursion: '递归延迟层级',
+    sticky: '黏性消息数', cooldown: '冷却消息数', delay: '延迟消息数',
+    scanDepth: '扫描深度', caseSensitive: '区分大小写', matchWholeWords: '匹配完整单词',
+    matchCharacterDescription: '匹配角色描述', matchCharacterPersonality: '匹配角色性格',
+    matchScenario: '匹配情景', matchPersonaDescription: '匹配用户设定描述',
+    matchCharacterDepthPrompt: '匹配角色备注', matchCreatorNotes: '匹配创作者注释',
+    group: '包含组', useGroupScoring: '组内关键词评分', groupOverride: '组内优先选用',
+    groupWeight: '组内权重', characterFilter: '角色筛选', triggers: '生成类型限制',
+    displayIndex: '列表显示顺序', addMemo: '显示备注', automationId: '自动化 ID',
+    extensions: '扩展数据',
 }));
 
 function groupBookNames(names) {
@@ -89,13 +102,65 @@ function paragraph(parent, text) {
     const line = document.createElement('p');
     line.textContent = text;
     parent.append(line);
+    return line;
+}
+
+function renderDifferenceGroup(label, total, entries) {
+    const detail = document.createElement('details');
+    detail.className = 'wb-library-diff-group';
+    const summary = document.createElement('summary');
+    summary.className = 'wb-library-diff-summary';
+    const caption = document.createElement('span');
+    caption.className = 'wb-library-diff-label';
+    caption.textContent = label;
+    const count = document.createElement('span');
+    count.className = 'wb-library-diff-count';
+    count.textContent = `${total} 条`;
+    const chevron = document.createElement('i');
+    chevron.className = 'fa-solid fa-chevron-down wb-library-diff-chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    summary.append(caption, count, chevron);
+
+    const list = document.createElement('ul');
+    list.className = 'wb-library-diff-list';
+    for (const { uid, title, fields } of entries) {
+        const row = document.createElement('li');
+        row.className = 'wb-library-diff-row';
+        const id = document.createElement('span');
+        id.className = 'wb-library-diff-uid';
+        id.textContent = `#${uid}`;
+        const text = document.createElement('div');
+        text.className = 'wb-library-diff-text';
+        const name = document.createElement('strong');
+        name.textContent = title || '未命名条目';
+        text.append(name);
+        if (fields) {
+            const known = fields.map(field => FIELD_LABELS.get(field)).filter(Boolean);
+            if (known.length) paragraph(text, known.join('、')).className = 'wb-library-diff-fields';
+            const extra = fields.filter(field => !FIELD_LABELS.has(field));
+            if (extra.length) {
+                const extraDetail = document.createElement('details');
+                extraDetail.className = 'wb-library-diff-extra';
+                const extraSummary = document.createElement('summary');
+                extraSummary.textContent = `其他设置 ${extra.length} 项`;
+                extraDetail.append(extraSummary);
+                paragraph(extraDetail, extra.join('、'));
+                text.append(extraDetail);
+            }
+        }
+        row.append(id, text);
+        list.append(row);
+    }
+    detail.append(summary, list);
+    if (total > entries.length) paragraph(detail, `显示前 ${entries.length} 条`).className = 'wb-library-diff-limit';
+    return detail;
 }
 
 function renderComparison(panel, leftName, rightName, left, right) {
     const result = compareEntries(left, right);
     const books = document.createElement('div');
     books.className = 'wb-pro-compare-grid';
-    for (const [side, name, entries] of [['左侧世界书', leftName, left], ['右侧世界书', rightName, right]]) {
+    for (const [side, name, entries] of [['左侧', leftName, left], ['右侧', rightName, right]]) {
         const card = document.createElement('article');
         card.className = 'wb-library-comparison-book';
         const label = document.createElement('small');
@@ -103,66 +168,48 @@ function renderComparison(panel, leftName, rightName, left, right) {
         const title = document.createElement('h3');
         title.textContent = name;
         card.append(label, title);
-        paragraph(card, `共 ${entries.length} 条，启用 ${entries.filter(entry => !entry.disable).length} 条`);
+        paragraph(card, `${entries.length} 条 · 启用 ${entries.filter(entry => !entry.disable).length} 条`);
         books.append(card);
     }
 
     const metrics = document.createElement('dl');
     metrics.className = 'wb-library-metrics';
     for (const [id, label, count] of [
+        ['different-entries', '同编号有差异', result.differentEntries],
+        ['matching-entries', '同编号且相同', result.equalEntries],
+        ['left-only', '左侧独有', result.leftOnly],
+        ['right-only', '右侧独有', result.rightOnly],
         ['matching-content', '正文完全相同', result.equalContent],
-        ['matching-entries', '同 UID 的字段相同', result.equalEntries],
-        ['different-entries', '同 UID 存在字段差异', result.differentEntries],
-        ['left-only', '左侧独有 UID', result.leftOnly],
-        ['right-only', '右侧独有 UID', result.rightOnly],
     ]) {
         const metric = document.createElement('div');
         metric.dataset.metric = id;
         const name = document.createElement('dt');
         name.textContent = label;
         const value = document.createElement('dd');
-        value.textContent = `${count} 条`;
+        value.textContent = count;
         metric.append(name, value);
+        if (id === 'matching-content') metric.title = '重复正文逐条计数。';
         metrics.append(metric);
     }
-    const note = document.createElement('p');
-    note.className = 'wb-library-result-note';
-    note.textContent = '重复正文逐条计数。';
 
     const differences = document.createElement('section');
     differences.className = 'wb-library-differences';
-    const heading = document.createElement('h3');
-    heading.textContent = '条目差异';
-    differences.append(heading);
-    if (result.differences.length) {
-        const list = document.createElement('ul');
-        for (const item of result.differences) {
-            const row = document.createElement('li');
-            const title = document.createElement('strong');
-            const label = item.left === item.right ? item.left : `${item.left || '未命名'} → ${item.right || '未命名'}`;
-            title.textContent = `#${item.uid} ${label || '未命名'}`;
-            row.append(title);
-            paragraph(row, item.fields.map(field => FIELD_LABELS.get(field) ?? field).join('、'));
-            list.append(row);
-        }
-        differences.append(list);
-        if (result.differentEntries > result.differences.length) {
-            paragraph(differences, `列出前 ${result.differences.length} 条有差异的记录。`);
-        }
+    differences.setAttribute('aria-label', '条目差异');
+    const changed = result.differences.map(({ uid, left, right, fields }) => ({
+        uid,
+        title: left === right ? left : `${left || '未命名条目'} → ${right || '未命名条目'}`,
+        fields,
+    }));
+    const named = entries => entries.map(({ uid, comment }) => ({ uid, title: comment }));
+    for (const [label, entries, total] of [
+        ['同编号有差异', changed, result.differentEntries],
+        ['仅左侧的条目', named(result.leftExamples), result.leftOnly],
+        ['仅右侧的条目', named(result.rightExamples), result.rightOnly],
+    ]) {
+        if (entries.length) differences.append(renderDifferenceGroup(label, total, entries));
     }
-    for (const [label, examples, total] of [['仅左侧', result.leftExamples, result.leftOnly], ['仅右侧', result.rightExamples, result.rightOnly]]) {
-        if (examples.length) {
-            const detail = document.createElement('details');
-            const summary = document.createElement('summary');
-            summary.textContent = `${label}的条目 · ${total} 条`;
-            detail.append(summary);
-            for (const entry of examples) paragraph(detail, `#${entry.uid} ${entry.comment || '未命名'}`);
-            if (total > examples.length) paragraph(detail, `列出前 ${examples.length} 条。`);
-            differences.append(detail);
-        }
-    }
-    panel.replaceChildren(books, metrics, note);
-    if (differences.childElementCount > 1) panel.append(differences);
+    panel.replaceChildren(books, metrics);
+    if (differences.childElementCount) panel.append(differences);
 }
 
 function referenceSummary(bindings, chatName, name) {
@@ -170,7 +217,7 @@ function referenceSummary(bindings, chatName, name) {
     const primary = book.primary ?? [];
     const personaPrefix = '👤用户: ';
     return [
-        ['全局启用', book.global ? ['是'] : []],
+        ['全局启用', [book.global ? '已启用' : '未启用']],
         ['角色主书', primary.filter(character => !character.startsWith(personaPrefix))],
         ['角色附加书', book.aux ?? []],
         ['用户画像', primary.filter(character => character.startsWith(personaPrefix)).map(persona => persona.slice(personaPrefix.length))],
@@ -187,8 +234,12 @@ export async function openLibraryTools(UI) {
     overlay.innerHTML = `
         <div class="wb-sort-modal wb-pro-modal wb-library-dialog" role="dialog" aria-modal="true" aria-labelledby="wb-library-title">
             <div class="wb-sort-header wb-library-header">
-                <h2 class="wb-library-title" id="wb-library-title">整理书库</h2>
-                <button type="button" data-action="close" class="wb-btn-black">关闭</button>
+                <button type="button" data-action="back" class="wb-dialog-icon wb-library-back" aria-label="返回书库" hidden><i class="fa-solid fa-arrow-left" aria-hidden="true"></i></button>
+                <div class="wb-library-heading">
+                    <h2 class="wb-library-title" id="wb-library-title">整理书库</h2>
+                    <p class="wb-library-subtitle" id="wb-library-subtitle" hidden></p>
+                </div>
+                <button type="button" data-action="close" class="wb-dialog-icon wb-library-close" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             </div>
             <div class="wb-pro-body wb-library-body" data-view="library">
                 <div class="wb-pro-library-controls wb-library-controls">
@@ -215,12 +266,8 @@ export async function openLibraryTools(UI) {
                     </div>
                 </div>
                 <div class="wb-pro-status" role="status" data-output="status"></div>
-                <section class="wb-pro-reference" aria-label="绑定引用" aria-live="polite" hidden></section>
             </div>
             <div class="wb-library-result" data-view="comparison" hidden>
-                <div class="wb-library-result-header">
-                    <button type="button" data-action="back" class="wb-btn-black"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> 返回书库</button>
-                </div>
                 <section class="wb-library-result-scroll wb-pro-compare" aria-label="比较结果" aria-live="polite" tabindex="0"></section>
             </div>
         </div>`;
@@ -228,19 +275,19 @@ export async function openLibraryTools(UI) {
     const button = action => find(`[data-action="${action}"]`);
     const output = key => find(`[data-output="${key}"]`);
     const title = find('#wb-library-title');
+    const subtitle = find('#wb-library-subtitle');
+    const modal = find('.wb-library-dialog');
     const library = find('[data-view="library"]');
-    const resultView = find('[data-view="comparison"]');
+    const resultView = find('.wb-library-result');
     const search = find('input[type="search"]');
     const list = find('fieldset');
-    const reference = find('.wb-pro-reference');
-    const comparison = find('.wb-pro-compare');
+    const detail = find('.wb-library-result-scroll');
     const selected = new Set();
     let books = [];
     let page = 0;
     let pages = 1;
     let busy = 'initial';
-    let referenceRequest;
-    let comparisonRequest;
+    let detailRequest;
     let shelfScroll;
 
     function syncControls() {
@@ -304,46 +351,72 @@ export async function openLibraryTools(UI) {
         list.disabled = locked;
         search.disabled = locked;
         button('similar').disabled = locked;
-        button('close').disabled = task === 'delete';
+        button('close').disabled = task === 'confirm-delete' || task === 'delete';
         syncControls();
+    }
+
+    function openDetail(mode, heading, opener, status, subject = '') {
+        const request = Symbol();
+        detailRequest = request;
+        shelfScroll = { body: library.scrollTop, list: list.scrollTop, opener };
+        library.hidden = true;
+        resultView.dataset.view = mode;
+        resultView.hidden = false;
+        button('back').hidden = false;
+        title.textContent = heading;
+        subtitle.textContent = subject;
+        subtitle.hidden = !subject;
+        if (subject) modal.setAttribute('aria-describedby', subtitle.id);
+        detail.setAttribute('aria-label', mode === 'comparison' ? '比较结果' : '绑定引用');
+        detail.replaceChildren();
+        paragraph(detail, status);
+        detail.scrollTop = 0;
+        button('back').focus({ preventScroll: true });
+        return request;
     }
 
     function returnToLibrary() {
         if (resultView.hidden) return;
-        comparisonRequest = undefined;
+        detailRequest = undefined;
         if (busy === 'compare') setBusy(null);
         resultView.hidden = true;
-        comparison.replaceChildren();
+        button('back').hidden = true;
+        detail.replaceChildren();
         library.hidden = false;
         title.textContent = '整理书库';
+        subtitle.hidden = true;
+        subtitle.textContent = '';
+        modal.removeAttribute('aria-describedby');
         library.scrollTop = shelfScroll.body;
         list.scrollTop = shelfScroll.list;
-        button('compare').focus({ preventScroll: true });
+        const { opener } = shelfScroll;
+        (opener.isConnected ? opener : search).focus({ preventScroll: true });
     }
 
-    async function showReferences(name) {
-        const request = Symbol();
-        referenceRequest = request;
-        reference.hidden = false;
-        reference.replaceChildren();
-        paragraph(reference, `正在读取「${name}」的绑定引用…`);
+    async function showReferences(name, opener) {
+        const request = openDetail('references', '世界书引用', opener, '正在读取绑定引用…', name);
         try {
             const [bindings, currentChat] = await Promise.all([API.getAllBoundBookNames(), API.getChatBinding()]);
-            if (!overlay.isConnected || referenceRequest !== request) return;
-            reference.replaceChildren();
-            const title = document.createElement('strong');
-            title.textContent = `「${name}」的绑定引用`;
-            reference.append(title);
+            if (!overlay.isConnected || detailRequest !== request) return;
+            const summary = document.createElement('dl');
+            summary.className = 'wb-library-reference-summary';
             for (const [label, values] of referenceSummary(bindings, currentChat, name)) {
                 const shown = values.slice(0, DETAIL_LIMIT);
                 const more = values.length - shown.length;
-                paragraph(reference, `${label} · ${shown.join('、') || '无'}${more ? `，另有 ${more} 项` : ''}`);
+                const row = document.createElement('div');
+                const term = document.createElement('dt');
+                const value = document.createElement('dd');
+                term.textContent = label;
+                value.textContent = `${shown.join('、') || '无'}${more ? `，另有 ${more} 项` : ''}`;
+                row.append(term, value);
+                summary.append(row);
             }
-            paragraph(reference, '历史聊天的引用未扫描。');
+            detail.replaceChildren(summary);
+            paragraph(detail, '历史聊天的引用未扫描。').className = 'wb-library-result-note';
         } catch (error) {
-            if (!overlay.isConnected || referenceRequest !== request) return;
-            reference.replaceChildren();
-            paragraph(reference, `读取绑定引用失败。${error.message}`);
+            if (!overlay.isConnected || detailRequest !== request) return;
+            detail.replaceChildren();
+            paragraph(detail, `读取绑定引用失败。${error.message}`);
         }
     }
 
@@ -351,7 +424,7 @@ export async function openLibraryTools(UI) {
     UI.setupModalPositioning(find('.wb-pro-modal'), overlay);
     const remove = overlay.remove.bind(overlay);
     overlay.remove = () => {
-        if (busy === 'delete') return;
+        if (busy === 'confirm-delete' || busy === 'delete') return;
         remove();
         if (previousFocus?.isConnected) previousFocus.focus();
     };
@@ -376,7 +449,7 @@ export async function openLibraryTools(UI) {
     };
     list.onclick = event => {
         const target = event.target.closest('[data-reference]');
-        if (target && !busy) void showReferences(target.dataset.reference);
+        if (target && !busy) void showReferences(target.dataset.reference, target);
     };
     search.oninput = UI.debounce(() => {
         if (!overlay.isConnected) return;
@@ -390,28 +463,19 @@ export async function openLibraryTools(UI) {
     button('compare').onclick = async () => {
         if (busy || selected.size !== 2) return;
         const [left, right] = selected;
-        const request = Symbol();
-        comparisonRequest = request;
-        shelfScroll = { body: library.scrollTop, list: list.scrollTop };
         setBusy('compare');
-        library.hidden = true;
-        resultView.hidden = false;
-        title.textContent = '世界书对比';
-        comparison.replaceChildren();
-        paragraph(comparison, '正在读取所选的两本世界书…');
-        comparison.scrollTop = 0;
-        button('back').focus({ preventScroll: true });
+        const request = openDetail('comparison', '世界书对比', button('compare'), '正在读取所选的两本世界书…');
         try {
             await Actions.flushPendingSave();
-            if (!overlay.isConnected || comparisonRequest !== request) return;
+            if (!overlay.isConnected || detailRequest !== request) return;
             const [leftEntries, rightEntries] = await Promise.all([API.loadBook(left), API.loadBook(right)]);
-            if (overlay.isConnected && comparisonRequest === request) renderComparison(comparison, left, right, leftEntries, rightEntries);
+            if (overlay.isConnected && detailRequest === request) renderComparison(detail, left, right, leftEntries, rightEntries);
         } catch (error) {
-            if (!overlay.isConnected || comparisonRequest !== request) return;
-            comparison.replaceChildren();
-            paragraph(comparison, `比较失败。${error.message}`);
+            if (!overlay.isConnected || detailRequest !== request) return;
+            detail.replaceChildren();
+            paragraph(detail, `比较失败。${error.message}`);
         } finally {
-            if (overlay.isConnected && comparisonRequest === request) setBusy(null);
+            if (overlay.isConnected && detailRequest === request) setBusy(null);
         }
     };
     button('delete').onclick = async () => {
@@ -419,10 +483,16 @@ export async function openLibraryTools(UI) {
         const names = [...selected];
         const preview = names.slice(0, DETAIL_LIMIT).map(name => `「${name}」`).join('、');
         const remainder = names.length > DETAIL_LIMIT ? `等 ${names.length} 本` : '';
-        if (!confirm(`永久删除 ${names.length} 本世界书？\n${preview}${remainder}\n历史聊天的绑定引用未扫描。`)) return;
-        setBusy('delete');
-        output('status').textContent = `正在删除 ${names.length} 本世界书…`;
+        setBusy('confirm-delete');
         try {
+            if (!await confirmAction({
+                title: '删除所选世界书',
+                message: `将永久删除 ${names.length} 本世界书。\n${preview}${remainder}\n历史聊天的绑定引用未扫描。`,
+                confirmLabel: '永久删除',
+                danger: true,
+            })) return;
+            setBusy('delete');
+            output('status').textContent = `正在删除 ${names.length} 本世界书…`;
             await Actions.flushPendingSave();
             const { deleted, failed, cleanupErrors } = await API.deleteBooks(names);
             const removed = new Set(deleted);
@@ -434,8 +504,6 @@ export async function openLibraryTools(UI) {
             books = groupBookNames(currentNames.filter(name => !removed.has(name)).sort((a, b) => a.localeCompare(b)));
             const remaining = new Set(books.map(book => book.name));
             for (const name of selected) if (!remaining.has(name)) selected.delete(name);
-            referenceRequest = undefined;
-            reference.hidden = true;
             STATE.isManageDirty = true;
             await Actions.refreshAllContext();
             output('status').textContent = `已删除 ${deleted.length} 本${failed.length ? `，${failed.length} 项需要核对` : ''}。`;
@@ -449,8 +517,10 @@ export async function openLibraryTools(UI) {
         } catch (error) {
             output('status').textContent = `批量删除未完成。${error.message}`;
         } finally {
+            const attempted = busy === 'delete';
             setBusy(null);
-            renderBooks();
+            if (attempted) renderBooks();
+            else button('delete').focus({ preventScroll: true });
         }
     };
 

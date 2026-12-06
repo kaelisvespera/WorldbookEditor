@@ -10,6 +10,7 @@ import {
 } from './api.js';
 import { UI } from './ui.js';
 import { logger } from './logger.js';
+import { confirmAction, fitDialogViewport, requestText } from './dialogs.js';
 
 // ===== Token 计数：非阻塞异步方案 =====
 // SillyTavern 在 main_api=openai 时，同步版 getTokenCount() 会发起阻塞式 XHR（async:false），
@@ -366,14 +367,20 @@ export const Actions = {
         const saved = await API.saveEntryFields(bookName, entry.uid, patch);
         if (STATE.currentBookName !== bookName || !STATE.entries.includes(entry)) return;
         const contentChanged = saved.content !== entry.content;
+        const insertionChanged = saved.position !== entry.position || saved.depth !== entry.depth;
         Object.assign(entry, saved);
         editVersion++;
         entryBatchUndo = undefined;
         UI.syncEntryUndo?.();
         UI.invalidateSearchTextCache(entry);
-        UI.updateCardStatus(entry.uid);
-        UI.scheduleStatsRefresh();
-        if (contentChanged) scheduleTokenCount(entry.content);
+        if (insertionChanged) {
+            this.sortEntries(STATE.entries);
+            redrawChangedEntries();
+        } else {
+            UI.updateCardStatus(entry.uid);
+            UI.scheduleStatsRefresh();
+            if (contentChanged) scheduleTokenCount(entry.content);
+        }
     },
 
     queueEntrySave() {
@@ -461,8 +468,18 @@ export const Actions = {
     },
 
     async deleteEntry(uid) {
-        if (!STATE.currentBookName) return;
-        if (!confirm("确定要删除此条目吗？")) return;
+        const bookName = STATE.currentBookName;
+        const entry = STATE.entries.find(item => item.uid === uid);
+        if (!bookName || !entry) return;
+        if (!await confirmAction({
+            title: '删除条目',
+            message: `从「${bookName}」删除「${entry.comment || '未命名条目'}」。`,
+            confirmLabel: '删除条目',
+            danger: true,
+        })) return;
+        if (STATE.currentBookName !== bookName || !STATE.entries.includes(entry) || activeTransfer || bookLoad) {
+            return toastr.warning('当前条目列表已变化，请重新选择要删除的条目。');
+        }
         STATE.entries = STATE.entries.filter(entry => entry.uid !== uid);
         this.queueEntrySave();
         UI.renderList();
@@ -701,7 +718,12 @@ export const Actions = {
     },
 
     async deleteBookDirectly(bookName) {
-        if (!confirm(`确定要永久删除世界书 "${bookName}" 吗？`)) return;
+        if (!await confirmAction({
+            title: '永久删除世界书',
+            message: `将永久删除「${bookName}」及其中的条目。`,
+            confirmLabel: '删除世界书',
+            danger: true,
+        })) return;
         try {
             if (STATE.currentBookName === bookName) await this.flushPendingSave();
             await API.deleteWorldbook(bookName);
@@ -736,19 +758,32 @@ export const Actions = {
 
     async toggleBindState(bookName, targetCharName, isUnbind) {
         const context = getContext();
-        const currentChar = context.characters[context.characterId]?.name;
+        const card = context.characters?.[context.characterId];
+        if (!card?.name) return toastr.warning('请先打开要更改绑定的角色。');
+        if (!await confirmAction({
+            title: isUnbind ? '解除主要世界书' : '设置主要世界书',
+            message: isUnbind
+                ? `解除「${targetCharName}」与主要世界书「${bookName}」的绑定。`
+                : `将「${bookName}」设为「${card.name}」的主要世界书。`,
+            confirmLabel: isUnbind ? '解除绑定' : '保存绑定',
+        })) return;
 
+        const latest = getContext();
+        const active = latest.characters?.[latest.characterId];
+        if (!(card.avatar ? card.avatar === active?.avatar : card === active)) {
+            return toastr.warning('当前角色已切换，请重新选择绑定。');
+        }
         if (isUnbind) {
-            if (!confirm(`确定要解除世界书 "${bookName}" 与角色 "${targetCharName}" 的绑定吗？`)) return;
+            if (active.name !== targetCharName || extractPrimaryWorld(active) !== bookName) {
+                return toastr.warning('角色的主要世界书已变化，请重新选择绑定。');
+            }
             try {
-                if (currentChar === targetCharName) await setCharBindings('primary', bookName, false);
+                await setCharBindings('primary', bookName, false);
                 await this.refreshAllContext();
                 STATE.isManageDirty = true;
                 UI.renderManageView();
             } catch (e) { toastr.error("解绑失败: " + e.message); }
         } else {
-            if (!currentChar) return toastr.warning("当前没有加载任何角色，无法绑定。");
-            if (!confirm(`确定要将世界书 "${bookName}" 绑定为当前角色 "${currentChar}" 的主要世界书吗？`)) return;
             try {
                 await setCharBindings('primary', bookName, true);
                 await this.refreshAllContext();
@@ -770,14 +805,23 @@ export const Actions = {
                 let entries = content.entries ? Object.values(content.entries) : content;
                 if (!Array.isArray(entries)) entries = [];
 
-                let bookName = file.name.replace(/\.(json|wb)$/i, '');
-                const requestedName = prompt("请输入导入后的世界书名称:", bookName);
+                const requestedName = await requestText({
+                    title: '导入世界书',
+                    label: '世界书名称',
+                    confirmLabel: '继续导入',
+                    value: file.name.replace(/\.(json|wb)$/i, ''),
+                });
                 if (!requestedName) return;
                 const name = await normalizeBookName(requestedName);
 
                 const exists = await API.worldbookExists(name);
                 if (exists) {
-                    if (!confirm(`世界书 "${name}" 已存在，是否覆盖？`)) return;
+                    if (!await confirmAction({
+                        title: '覆盖已有世界书',
+                        message: `导入文件的条目将替换「${name}」的现有条目。`,
+                        confirmLabel: '覆盖并导入',
+                        danger: true,
+                    })) return;
                 }
                 if (!exists) await API.createWorldbook(name);
                 if (STATE.currentBookName === name) {
@@ -815,21 +859,51 @@ export const Actions = {
     },
 
     async actionExportTxt() {
-        if (!STATE.currentBookName) return toastr.warning("请先选择一本世界书");
+        const bookName = STATE.currentBookName;
+        if (!bookName) return toastr.warning("请先选择一本世界书");
 
+        const opener = document.activeElement;
         const overlay = document.createElement('div');
-        overlay.className = 'wb-sort-modal-overlay';
+        overlay.className = 'wb-sort-modal-overlay wb-viewport-overlay';
         overlay.style.zIndex = '25000';
+        const group = (scope, label) => `<fieldset class="wb-export-options">
+            <legend>${label}</legend>
+            <div class="wb-export-grid">
+                <button type="button" class="wb-dialog-button" data-type="${scope}-title">包含标题</button>
+                <button type="button" class="wb-dialog-button" data-type="${scope}-no-title">仅正文</button>
+            </div>
+        </fieldset>`;
         overlay.innerHTML = `
-            <div class="wb-export-card">
-                <div class="wb-export-header"><div class="wb-export-title">导出世界书为 TXT</div><div class="wb-export-close">×</div></div>
-                <div class="wb-export-section"><div class="wb-export-label">导出所有条目</div><div class="wb-export-grid"><button class="wb-export-btn" data-type="all-title">含标题</button><button class="wb-export-btn" data-type="all-no-title">不含标题</button></div></div>
-                <div class="wb-export-section"><div class="wb-export-label">仅导出已启用条目</div><div class="wb-export-grid"><button class="wb-export-btn" data-type="enabled-title">含标题</button><button class="wb-export-btn" data-type="enabled-no-title">不含标题</button></div></div>
+            <div class="wb-sort-modal wb-pro-modal wb-export-dialog" role="dialog" aria-modal="true" aria-labelledby="wb-export-title">
+                <header class="wb-sort-header">
+                    <div><h2 id="wb-export-title">导出为 TXT</h2><p data-book-name></p></div>
+                    <button type="button" class="wb-dialog-icon" data-close aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                </header>
+                <div class="wb-sort-body wb-pro-body">
+                    ${group('all', '全部条目')}
+                    ${group('enabled', '仅已启用的条目')}
+                </div>
             </div>`;
+        overlay.querySelector('[data-book-name]').textContent = bookName;
         document.body.appendChild(overlay);
+        fitDialogViewport(overlay);
+        const close = () => {
+            overlay.remove();
+            opener?.focus({ preventScroll: true });
+        };
+        const closeButton = overlay.querySelector('[data-close]');
+        closeButton.onclick = close;
+        closeButton.focus({ preventScroll: true });
+        overlay.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            close();
+        });
+        overlay.onclick = e => { if (e.target === overlay) close(); };
 
         const processExport = (type) => {
             try {
+                if (STATE.currentBookName !== bookName) return toastr.warning('当前世界书已切换，请重新打开导出。');
                 let targetEntries = [...STATE.entries];
                 if (type.startsWith('enabled')) targetEntries = targetEntries.filter(e => !e.disable);
                 this.sortEntries(targetEntries);
@@ -846,7 +920,7 @@ export const Actions = {
 
                 const scopeName = type.startsWith('enabled') ? '仅启用' : '所有';
                 const formatName = includeTitle ? '含标题' : '无标题';
-                const fileName = `${STATE.currentBookName}_${scopeName}_${formatName}.txt`;
+                const fileName = `${bookName}_${scopeName}_${formatName}.txt`;
                 const blob = new Blob([txtContent], { type: 'text/plain' });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
@@ -855,17 +929,19 @@ export const Actions = {
                 a.click();
                 URL.revokeObjectURL(url);
                 toastr.success(`导出成功: ${fileName}`);
-                overlay.remove();
+                close();
             } catch (e) { toastr.error("导出失败: " + e.message); }
         };
 
-        overlay.querySelector('.wb-export-close').onclick = () => overlay.remove();
-        overlay.querySelectorAll('.wb-export-btn').forEach(btn => { btn.onclick = () => processExport(btn.dataset.type); });
-        overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+        overlay.querySelectorAll('[data-type]').forEach(btn => { btn.onclick = () => processExport(btn.dataset.type); });
     },
 
     async actionCreateNew() {
-        const name = prompt("请输入新世界书名称:");
+        const name = await requestText({
+            title: '新建世界书',
+            label: '世界书名称',
+            confirmLabel: '创建世界书',
+        });
         if (!name) return;
         if (STATE.allBookNames.includes(name)) return toastr.warning("该名称已存在");
         try {
@@ -880,14 +956,23 @@ export const Actions = {
     },
 
     async actionRename() {
-        if (!STATE.currentBookName) return;
-        const newName = prompt("重命名世界书为:", STATE.currentBookName);
-        if (!newName || newName === STATE.currentBookName) return;
+        const bookName = STATE.currentBookName;
+        if (!bookName) return;
+        const newName = await requestText({
+            title: '重命名世界书',
+            label: '世界书名称',
+            value: bookName,
+            confirmLabel: '保存名称',
+        });
+        if (!newName || newName === bookName) return;
+        if (STATE.currentBookName !== bookName || bookLoad) {
+            return toastr.warning('当前世界书已切换，请重新选择要重命名的世界书。');
+        }
         if (STATE.allBookNames.includes(newName)) return toastr.warning("目标名称已存在");
 
         try {
             await this.flushPendingSave();
-            const renamed = await API.renameWorldbook(STATE.currentBookName, newName);
+            const renamed = await API.renameWorldbook(bookName, newName);
             await this.refreshAllContext();
             await this.loadBook(renamed);
         } catch (e) { toastr.error("重命名失败: " + e.message); }
