@@ -44,30 +44,8 @@ export const UI = {
         }
     },
     
-    centerDialog(el) {
-        if (!el) return;
-        const winW = window.innerWidth;
-        const winH = window.innerHeight;
-        el.style.maxHeight = (winH - 40) + 'px';
-        el.style.overflow = 'hidden';
-        const elW = el.offsetWidth;
-        const elH = el.offsetHeight;
-        el.style.left = Math.max(0, (winW - elW) / 2) + 'px';
-        el.style.top = Math.max(0, (winH - elH) / 2) + 'px';
-        el.style.position = 'fixed';
-        el.style.margin = '0';
-        el.style.transform = 'none';
-    },
-
-    setupModalPositioning(el, overlay) {
-        requestAnimationFrame(() => this.centerDialog(el));
-        const resizeHandler = () => this.centerDialog(el);
-        window.addEventListener('resize', resizeHandler);
-        const originalRemove = overlay.remove.bind(overlay);
-        overlay.remove = () => {
-            window.removeEventListener('resize', resizeHandler);
-            originalRemove();
-        };
+    setupModalPositioning(el) {
+        el?.classList.add('wb-responsive-dialog');
     },
 
     async open() {
@@ -206,9 +184,14 @@ export const UI = {
         const escHandler = (e) => {
             if (e.key === 'Escape') {
                 if (document.querySelector('.wb-pro-modal[aria-busy="true"]')) return;
+                const tagMenu = document.querySelector('#wb-gr-tag-menu-overlay, #wb-ms-tag-menu-overlay');
+                if (tagMenu) {
+                    tagMenu.remove();
+                    return;
+                }
                 // 检查是否有子弹窗（模态框、弹窗、下拉菜单等）
-                const subOverlays = document.querySelectorAll('.wb-modal-overlay:not(.wb-main-panel-overlay), .wb-sort-modal-overlay, #wb-content-popup-overlay, #wb-active-dropdown, #wb-gr-tag-menu-overlay');
-                const openDropdowns = document.querySelectorAll('.wb-menu-dropdown.show, .wb-gr-dropdown.show');
+                const subOverlays = document.querySelectorAll('.wb-modal-overlay:not(.wb-main-panel-overlay), .wb-sort-modal-overlay, #wb-active-dropdown');
+                const openDropdowns = panel.querySelectorAll('.wb-menu-dropdown.show, .wb-ms-dropdown.show');
 
                 if (subOverlays.length > 0 || openDropdowns.length > 0) {
                     // 有关闭子弹窗或下拉菜单，只关闭这些
@@ -458,7 +441,7 @@ export const UI = {
         overlay.className = 'wb-sort-modal-overlay';
 
         overlay.innerHTML = `
-            <div class="wb-sort-modal" style="background:#fff; border-radius:12px; padding:30px; min-width:320px; max-width:400px; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
+            <div class="wb-sort-modal wb-hint-dialog" role="dialog" aria-modal="true" aria-label="操作提示" style="background:#fff; border-radius:12px; padding:30px; width:400px; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
                 <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:120px; margin-bottom:30px;">
                     <div style="font-size:16px; font-weight:700; color:#374151; text-align:center; line-height:1.6;">
                         电脑用户按 <span style="color:#ef4444;">ESC</span> 键可以直接关闭插件任意弹窗
@@ -485,7 +468,7 @@ export const UI = {
         overlay.className = 'wb-sort-modal-overlay';
 
         overlay.innerHTML = `
-            <div class="wb-sort-modal" style="background:#fff; border-radius:12px; padding:30px; min-width:320px; max-width:450px; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
+            <div class="wb-sort-modal wb-hint-dialog" role="dialog" aria-modal="true" aria-label="标签筛选提示" style="background:#fff; border-radius:12px; padding:30px; width:450px; box-shadow:0 4px 20px rgba(0,0,0,0.15);">
                 <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:100px; margin-bottom:25px;">
                     <div style="font-size:14px; font-weight:600; color:#374151; text-align:center; line-height:1.8;">
                         若您当前未设置标签分组，可以去【管理世界书】→【自定义】→【管理标签】中为世界书打上标签进行分组，届时您可以直接按标签分组快速筛选世界书
@@ -665,6 +648,7 @@ export const UI = {
                 if (!localStorage.getItem(tagFilterHintKey)) {
                     localStorage.setItem(tagFilterHintKey, 'true');
                     this.showTagFilterHintModal();
+                    return;
                 }
 
                 const existingMenu = document.getElementById('wb-ms-tag-menu-overlay');
@@ -801,6 +785,7 @@ export const UI = {
             if (!localStorage.getItem(tagFilterHintKey)) {
                 localStorage.setItem(tagFilterHintKey, 'true');
                 this.showTagFilterHintModal();
+                return;
             }
 
             const existingMenu = document.getElementById('wb-ms-tag-menu-overlay');
@@ -1532,7 +1517,8 @@ export const UI = {
                     q('.btn-view').onclick = () => Actions.jumpToEditor(bookName);
                     q('.btn-del').onclick = () => Actions.deleteBookDirectly(bookName);
                     if (isCustomTab) {
-                        q('.btn-tag').onclick = (e) => {
+                        const tagButton = q('.btn-tag');
+                        if (tagButton) tagButton.onclick = (e) => {
                             e.stopPropagation();
                             if (confirm(`是否将世界书 "${bookName}" 移除标签分组 "${groupName}"？`)) {
                                 Actions.removeTagFromWorldbook(bookName, groupName);
@@ -1767,6 +1753,7 @@ export const UI = {
             if (!localStorage.getItem(tagFilterHintKey)) {
                 localStorage.setItem(tagFilterHintKey, 'true');
                 this.showTagFilterHintModal();
+                return;
             }
 
             const existingMenu = document.getElementById('wb-gr-tag-menu-overlay');
@@ -1911,7 +1898,7 @@ export const UI = {
 
         const overlay = document.createElement('div');
         overlay.className = 'wb-sort-modal-overlay';
-        overlay.innerHTML = `<div class="wb-sort-modal"><div class="wb-sort-header"><span><i class="fa-solid fa-arrow-down-9-1"></i> 分组排序管理</span><div style="cursor:pointer" id="wb-sort-close"><i class="fa-solid fa-xmark"></i></div></div><div class="wb-sort-body" id="wb-sort-body"></div><div class="wb-sort-footer" style="display:flex; justify-content:center; gap:15px;"><button class="wb-btn-rect" id="wb-sort-cancel" style="font-size:0.9em;padding:8px 20px; background:#fff; color:#000; border:1px solid #e5e7eb;">取消</button><button class="wb-btn-rect" id="wb-sort-save" style="font-size:0.9em;padding:8px 20px">保存</button></div></div>`;
+        overlay.innerHTML = `<div class="wb-sort-modal" role="dialog" aria-modal="true" aria-labelledby="wb-sort-title"><div class="wb-sort-header"><span id="wb-sort-title"><i class="fa-solid fa-arrow-down-9-1" aria-hidden="true"></i> 分组排序管理</span><button class="wb-dialog-icon" type="button" id="wb-sort-close" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button></div><div class="wb-sort-body" id="wb-sort-body"></div><div class="wb-sort-footer wb-dialog-actions" style="display:flex; justify-content:center; gap:15px;"><button class="wb-btn-rect" id="wb-sort-cancel" style="font-size:0.9em;padding:8px 20px; background:#fff; color:#000; border:1px solid #e5e7eb;">取消</button><button class="wb-btn-rect" id="wb-sort-save" style="font-size:0.9em;padding:8px 20px">保存</button></div></div>`;
         document.body.appendChild(overlay);
 
         const bodyEl = overlay.querySelector('#wb-sort-body');
@@ -2086,15 +2073,15 @@ export const UI = {
         const overlay = document.createElement('div');
         overlay.className = 'wb-sort-modal-overlay';
         overlay.innerHTML = `
-            <div class="wb-sort-modal" id="wb-analysis-box" style="width:550px; height:auto; max-height:85vh;">
-                <div class="wb-sort-header" style=" padding: 15px 20px;">
-                    <span style="font-size:1.1em; display:flex; align-items:center; gap:10px;"><i class="fa-solid fa-chart-pie" style="color:#374151;"></i><span id="wb-analysis-title">${STATE.currentBookName}</span></span>
-                    <div style="display:flex; gap:15px; align-items:center;">
-                        <i class="fa-solid fa-repeat wb-action-icon" id="wb-analysis-toggle" title="切换：仅已启用 / 所有条目"></i>
-                        <div style="cursor:pointer" class="wb-close-modal"><i class="fa-solid fa-xmark"></i></div>
+            <div class="wb-sort-modal" id="wb-analysis-box" role="dialog" aria-modal="true" aria-labelledby="wb-analysis-title" style="width:550px; height:auto;">
+                <div class="wb-sort-header">
+                    <span class="wb-analysis-heading"><i class="fa-solid fa-chart-pie" aria-hidden="true"></i><span id="wb-analysis-title"></span></span>
+                    <div class="wb-dialog-actions">
+                        <button class="wb-dialog-icon wb-action-icon" id="wb-analysis-toggle" type="button" aria-label="切换：仅已启用或所有条目" title="切换：仅已启用 / 所有条目"><i class="fa-solid fa-repeat" aria-hidden="true"></i></button>
+                        <button class="wb-dialog-icon wb-close-modal" type="button" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
                     </div>
                 </div>
-                <div class="wb-sort-body" style="padding:0; overflow:hidden !important;"><div id="wb-analysis-content" class="wb-stats-container"></div></div>
+                <div class="wb-sort-body" style="padding:0;"><div id="wb-analysis-content" class="wb-stats-container"></div></div>
             </div>`;
         document.body.appendChild(overlay);
         this.setupModalPositioning(overlay.querySelector('#wb-analysis-box'), overlay);
@@ -2103,7 +2090,9 @@ export const UI = {
             const sourceEntries = STATE.entries;
             const targetEntries = showAll ? sourceEntries : sourceEntries.filter(e => e.disable === false);
             const titleEl = overlay.querySelector('#wb-analysis-title');
-            titleEl.innerHTML = `${STATE.currentBookName} <span style="font-size:0.8em; font-weight:normal;">(${showAll ? '所有条目' : '仅已启用'})</span>`;
+            const scope = document.createElement('small');
+            scope.textContent = showAll ? '（所有条目）' : '（仅已启用）';
+            titleEl.replaceChildren(document.createTextNode(STATE.currentBookName), scope);
 
             if (targetEntries.length === 0) {
                 overlay.querySelector('#wb-analysis-content').innerHTML = `<div style="text-align:center; color:#9ca3af; padding:40px;">暂无数据</div>`;
@@ -2218,16 +2207,16 @@ export const UI = {
         const overlay = document.createElement('div');
         overlay.className = 'wb-sort-modal-overlay';
         overlay.innerHTML = `
-            <div class="wb-sort-modal" style="width:700px; max-height:90vh; display:flex; flex-direction:column; background:#fff; border-radius:12px; overflow:hidden;">
-                <div class="wb-sort-header" style="padding:15px; border-bottom:1px solid #e5e7eb; display:flex; justify-content:space-between; align-items:center;">
-                    <span style="font-weight:bold; font-size:1.1em;"><i class="fa-solid fa-file-lines"></i> 插件日志</span>
-                    <div style="display:flex; gap:10px; align-items:center;">
+            <div class="wb-sort-modal wb-log-dialog" role="dialog" aria-modal="true" aria-labelledby="wb-log-title" style="width:700px;">
+                <div class="wb-sort-header">
+                    <span id="wb-log-title"><i class="fa-solid fa-file-lines" aria-hidden="true"></i> 插件日志</span>
+                    <div class="wb-dialog-actions wb-log-controls">
                         <button id="btn-copy-logs" class="wb-btn-rect" style="font-size:0.9em;padding:6px 15px; background:#fff; color:#374151; border:1px solid #d1d5db;">复制</button>
                         <button id="btn-download-logs" class="wb-btn-rect" style="font-size:0.9em;padding:6px 15px; background:#fff; color:#374151; border:1px solid #d1d5db;">下载</button>
-                        <div class="wb-close-modal" style="cursor:pointer"><i class="fa-solid fa-xmark"></i></div>
+                        <button class="wb-dialog-icon wb-close-modal" type="button" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
                     </div>
                 </div>
-                <div class="wb-sort-body" style="padding:0; overflow:hidden;">
+                <div class="wb-sort-body" style="padding:0;">
                     <div class="wb-log-filters" style="display:flex; gap:15px; padding:10px; background:rgba(0,0,0,0.05); border-bottom:1px solid var(--SmartThemeBorderColor);">
                         <label style="cursor:pointer; display:flex; align-items:center; gap:5px;"><input type="radio" name="log-level" value="all" checked> 全部</label>
                         <label style="cursor:pointer; display:flex; align-items:center; gap:5px;"><input type="radio" name="log-level" value="info"> 信息</label>
@@ -2386,8 +2375,9 @@ export const UI = {
         this.setupModalPositioning(overlay.querySelector('.wb-warning-modal'), overlay);
 
         overlay.addEventListener('click', (e) => {
-            if (e.target.dataset.edit) {
-                const entry = STATE.entries.find(en => en.uid === Number(e.target.dataset.edit));
+            const button = e.target.closest('[data-edit]');
+            if (button) {
+                const entry = STATE.entries.find(en => String(en.uid) === button.dataset.edit);
                 if (entry) {
                     openEntryEditor(entry);
                     overlay.remove();
@@ -2571,28 +2561,29 @@ export const UI = {
             overlay.className = 'wb-sort-modal-overlay';
             overlay.style.zIndex = '22000';
 
-            const isSidebarCollapsed = localStorage.getItem('wb_ctx_sidebar_collapsed') === 'true';
+            const storedSidebar = localStorage.getItem('wb_ctx_sidebar_collapsed');
+            const isSidebarCollapsed = storedSidebar === null ? window.matchMedia('(max-width: 600px)').matches : storedSidebar === 'true';
 
             overlay.innerHTML = `
-                <div class="wb-sort-modal" style="width:1000px; height:85vh; max-width:95vw; border-radius:12px; overflow:hidden; display:flex; flex-direction:column; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);">
-                    <div class="wb-sort-header" style="padding:10px 20px; height:60px;">
-                        <span style="font-size:1.1em; font-weight:bold; color:#111827; display:flex; align-items:center; gap:15px;">
-                            <i class="fa-solid fa-align-left" id="wb-ctx-toggle-sidebar" style="cursor:pointer; color:#6b7280; transition:0.2s" title="切换侧边栏"></i>
-                            <span class="wb-ctx-header-title-text">实际上下文预览</span>
+                <div class="wb-sort-modal wb-context-dialog" role="dialog" aria-modal="true" aria-labelledby="wb-context-title" style="width:1000px; height:85vh;">
+                    <div class="wb-sort-header wb-context-header">
+                        <span class="wb-context-title">
+                            <button class="wb-dialog-icon" id="wb-ctx-toggle-sidebar" type="button" aria-controls="wb-ctx-sidebar" aria-expanded="${!isSidebarCollapsed}" aria-label="切换侧边栏"><i class="fa-solid fa-align-left" aria-hidden="true"></i></button>
+                            <span class="wb-ctx-header-title-text" id="wb-context-title">实际上下文预览</span>
                         </span>
-                        <div style="display:flex; align-items:center;">
+                        <div class="wb-context-controls">
                             <div class="wb-ctx-search-container">
-                                <i class="fa-solid fa-magnifying-glass" style="color:#9ca3af; font-size:0.9em;"></i>
-                                <input type="text" class="wb-ctx-search-input" placeholder="检索关键词...">
+                                <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                                <input type="search" class="wb-ctx-search-input" placeholder="检索关键词..." aria-label="检索上下文关键词">
                                 <div class="wb-ctx-nav-controls">
-                                    <div class="wb-ctx-nav-btn" id="wb-search-up"><i class="fa-solid fa-arrow-up"></i></div>
-                                    <div class="wb-ctx-nav-btn" id="wb-search-down"><i class="fa-solid fa-arrow-down"></i></div>
+                                    <button class="wb-ctx-nav-btn" id="wb-search-up" type="button" aria-label="上一个匹配" disabled><i class="fa-solid fa-arrow-up" aria-hidden="true"></i></button>
+                                    <button class="wb-ctx-nav-btn" id="wb-search-down" type="button" aria-label="下一个匹配" disabled><i class="fa-solid fa-arrow-down" aria-hidden="true"></i></button>
                                     <div class="wb-ctx-nav-info">0/0</div>
                                 </div>
                             </div>
-                            <i class="fa-solid fa-heading" id="wb-ctx-toggle-clean" style="cursor:pointer; color:#9ca3af; font-size:1.2em; padding:5px; margin-left:10px;" title="切换纯净模式 (仅显示内容)"></i>
-                            <div class="wb-close-btn" style="cursor:pointer; color:#9ca3af; font-size:1.2em; padding:5px; margin-left:10px;"><i class="fa-solid fa-xmark"></i></div>
+                            <button class="wb-dialog-icon" id="wb-ctx-toggle-clean" type="button" aria-label="切换纯净模式" aria-pressed="false"><i class="fa-solid fa-heading" aria-hidden="true"></i></button>
                         </div>
+                        <button class="wb-dialog-icon wb-close-btn" type="button" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
                     </div>
                     <div class="wb-ctx-layout-container">
                         <div class="wb-ctx-sidebar-panel ${isSidebarCollapsed ? 'collapsed' : ''}" id="wb-ctx-sidebar">${sidebarHtml}</div>
@@ -2618,12 +2609,14 @@ export const UI = {
             cleanBtn.onclick = () => {
                 viewer.classList.toggle('wb-clean-mode');
                 const isClean = viewer.classList.contains('wb-clean-mode');
+                cleanBtn.setAttribute('aria-pressed', String(isClean));
                 cleanBtn.style.color = isClean ? '#3b82f6' : '#9ca3af';
             };
 
             toggleBtn.onclick = () => {
                 sidebar.classList.toggle('collapsed');
                 const isCollapsed = sidebar.classList.contains('collapsed');
+                toggleBtn.setAttribute('aria-expanded', String(!isCollapsed));
                 toggleBtn.style.color = isCollapsed ? '#d1d5db' : '#6b7280';
                 localStorage.setItem('wb_ctx_sidebar_collapsed', isCollapsed);
             };
@@ -2676,6 +2669,7 @@ export const UI = {
             let currentMatchIndex = -1;
 
             const updateNavInfo = () => {
+                btnUp.disabled = btnDown.disabled = currentMatches.length === 0;
                 if (currentMatches.length > 0) {
                     navControls.classList.add('show');
                     navInfo.textContent = `${currentMatchIndex + 1}/${currentMatches.length}`;
@@ -2722,7 +2716,7 @@ export const UI = {
                             block.classList.remove('filtered-out');
                         });
                         sidebarItems.forEach(item => item.classList.remove('filtered-out'));
-                        navControls.classList.remove('show');
+                        updateNavInfo();
                         viewer.dispatchEvent(new Event('scroll'));
                         return;
                     }
@@ -2784,16 +2778,16 @@ export const UI = {
         overlay.className = 'wb-sort-modal-overlay';
         overlay.style.zIndex = '25000';
         overlay.innerHTML = `
-            <div class="wb-sort-modal" id="wb-del-confirm-box" style="width:400px; height:auto; border-radius:12px; overflow:hidden;">
-                <div style="padding:20px; text-align:center;">
+            <div class="wb-sort-modal" id="wb-del-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="wb-cascade-delete-title" style="width:400px; height:auto;">
+                <div class="wb-sort-body" style="padding:20px; text-align:center;">
                     <div style="font-size:3em; color:#f59e0b; margin-bottom:10px;"><i class="fa-solid fa-triangle-exclamation"></i></div>
-                    <h3 style="margin:0 0 10px 0; color:#1f2937;">关联删除</h3>
+                    <h3 id="wb-cascade-delete-title" style="margin:0 0 10px 0; color:#1f2937;">关联删除</h3>
                     <p style="color:#4b5563;">是否同时删除角色绑定的主要世界书<br><strong>${bookName}</strong>?</p>
                     <div style="margin-top:15px; border-top:1px solid #f3f4f6; padding-top:10px;">
                          <button class="wb-btn-modal btn-disable" style="color:#9ca3af; background:none; border:none; cursor:pointer; text-decoration:underline; font-size:0.9em;">禁用该功能</button>
                     </div>
                 </div>
-                <div style="background:#f9fafb; padding:15px; display:flex; justify-content:center; gap:20px; border-top:1px solid #e5e7eb;">
+                <div class="wb-sort-footer wb-dialog-actions" style="display:flex; justify-content:center; gap:20px;">
                     <button class="wb-btn-modal btn-cancel" style="padding:8px 25px; border-radius:6px; border:1px solid #000; background:#000; color:#fff; cursor:pointer;">取消</button>
                     <button class="wb-btn-modal btn-confirm" style="padding:8px 25px; border-radius:6px; border:none; background:#ef4444; color:#fff; cursor:pointer;">删除</button>
                 </div>
@@ -2830,19 +2824,22 @@ export const UI = {
 
         // 创建弹窗
         const modal = document.createElement('div');
-        modal.className = 'wb-sort-modal';
-        modal.style.cssText = 'width:380px;max-width:90vw;max-height:calc(100vh - 40px);overflow-y:auto;border-radius:16px;box-shadow:0 20px 25px -5px rgba(0,0,0,0.1);position:relative;';
+        modal.className = 'wb-sort-modal wb-binding-details-dialog';
+        modal.style.width = '380px';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-labelledby', 'wb-binding-details-title');
 
         // 构建内容
         let html = '';
 
         // 弹窗头部：标题和右上角关闭按钮
-        html += `<div style="padding:16px 20px;border-bottom:1px solid #e5e7eb;display:flex;justify-content:space-between;align-items:center;">`;
-        html += `<h3 style="margin:0;color:#000;font-size:18px;font-weight:700;">${escapeHtml(bookName)}</h3>`;
-        html += `<button class="wb-binding-close-btn" style="background:none;border:none;cursor:pointer;padding:4px 8px;color:#6b7280;font-size:18px;line-height:1;" title="关闭"><i class="fa-solid fa-xmark"></i></button>`;
+        html += `<div class="wb-sort-header">`;
+        html += `<h3 id="wb-binding-details-title" style="margin:0;color:#000;font-size:18px;font-weight:700;">${escapeHtml(bookName)}</h3>`;
+        html += `<button class="wb-dialog-icon wb-binding-close-btn" type="button" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>`;
         html += `</div>`;
 
-        html += `<div style="padding:20px;display:flex;flex-direction:column;gap:16px;font-size:14px;">`;
+        html += `<div class="wb-sort-body wb-binding-details-scroll" style="padding:20px;display:flex;flex-direction:column;gap:16px;font-size:14px;">`;
 
         // 全局绑定
         if (bindInfo.global) {
@@ -2922,12 +2919,12 @@ export const UI = {
         overlay.className = 'wb-sort-modal-overlay';
         overlay.style.zIndex = '25000';
 
-        let html = `<div class="wb-sort-modal" style="width:400px; border-radius:12px; overflow:hidden;">
-            <div style="background:var(--SmartThemeBlurTintColor, #1f2937); padding:15px; text-align:center;">
-                <h3 style="margin:0; color:var(--SmartThemeQuoteColor, #70a1ff); font-size:18px;">${charName}</h3>
+        let html = `<div class="wb-sort-modal wb-binding-details-dialog" role="dialog" aria-modal="true" aria-labelledby="wb-character-details-title" style="width:400px;">
+            <div class="wb-sort-header" style="background:var(--SmartThemeBlurTintColor, #1f2937); text-align:center; display:block;">
+                <h3 id="wb-character-details-title" style="margin:0; color:var(--SmartThemeQuoteColor, #70a1ff); font-size:18px;">${charName}</h3>
                 <div style="font-size:12px; color:gray; margin-top:4px;">角色绑定详情</div>
             </div>
-            <div style="padding:20px; text-align:center; display:flex; flex-direction:column; gap:16px; font-size:14px; color:var(--SmartThemeBodyColor, #d1d5db);">
+            <div class="wb-sort-body wb-binding-details-scroll" style="padding:20px; text-align:center; display:flex; flex-direction:column; gap:16px; font-size:14px; color:var(--SmartThemeBodyColor, #d1d5db);">
         `;
 
         if (bindData.primary) html += `<div><strong style="color:var(--SmartThemeQuoteColor, #70a1ff);">👤 已绑定主要世界书：</strong><br><span style="color:#9ca3af">${bindData.primary}</span></div>`;
@@ -2943,7 +2940,7 @@ export const UI = {
 
         html += `
             </div>
-            <div style="background:var(--SmartThemeBlurTintColor, #f9fafb); padding:15px; display:flex; justify-content:center; border-top:1px solid var(--SmartThemeBorderColor, #e5e7eb);">
+            <div class="wb-sort-footer" style="background:var(--SmartThemeBlurTintColor, #f9fafb); padding:15px; display:flex; justify-content:center; border-top:1px solid var(--SmartThemeBorderColor, #e5e7eb);">
                 <button class="wb-btn-modal btn-cancel" style="padding:8px 35px; border-radius:6px; background:var(--SmartThemeBotMesColor, #374151); color:var(--SmartThemeBodyColor, #fff); border:1px solid var(--SmartThemeBorderColor, gray); cursor:pointer;">关闭详情</button>
             </div>
         </div>`;
@@ -2973,11 +2970,11 @@ export const UI = {
                ['#fef08a', '#1f2937'], ['#e9d5ff', '#1f2937']];
 
         overlay.innerHTML = `
-            <div class="wb-sort-modal" id="wb-custom-group-modal" style="width:600px; max-height:85vh; border-radius:12px; overflow:hidden; display:flex; flex-direction:column; background:var(--SmartThemeBlurTintColor, #1f2937);">
+            <div class="wb-sort-modal wb-tag-dialog" id="wb-custom-group-modal" role="dialog" aria-modal="true" aria-labelledby="wb-tag-title" style="width:600px; background:var(--SmartThemeBlurTintColor, #1f2937);">
                 <div style="padding:15px 20px;">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
-                        <h3 style="margin:0; font-size:1.1em; color:#111827;">自定义分组管理</h3>
-                        <div style="cursor:pointer; color:#9ca3af;" class="btn-close-custom"><i class="fa-solid fa-xmark"></i></div>
+                        <h3 id="wb-tag-title" style="margin:0; font-size:1.1em; color:#111827;">自定义分组管理</h3>
+                        <button class="wb-dialog-icon btn-close-custom" type="button" aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
                     </div>
                     <div style="display:flex; flex-direction:column; gap:10px;">
                         <div style="position:relative;">
@@ -2988,7 +2985,7 @@ export const UI = {
                         </label>
                     </div>
                 </div>
-                <div id="custom-list-container" style="flex:1; overflow-y:auto; padding:15px; display:flex; flex-direction:column; gap:8px;"></div>
+                <div class="wb-sort-body wb-tag-list" id="custom-list-container" style="padding:15px; display:flex; flex-direction:column; gap:8px;"></div>
             </div>
         `;
 
@@ -3038,13 +3035,13 @@ export const UI = {
 
                 const cardHtml = `
                     <div class="wb-manage-card" style="display:flex; justify-content:space-between; align-items:center; padding:12px 15px; margin:0; border:1px solid var(--SmartThemeBorderColor, rgba(255,255,255,0.1)); border-radius:8px; background:rgba(0,0,0,0.15);">
-                        <div style="font-weight:bold; color:var(--SmartThemeBodyColor, #e5e7eb); flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:1.05em;" title="${item.name}">
+                        <div class="wb-tag-item-name" style="font-weight:bold; color:var(--SmartThemeBodyColor, #e5e7eb); flex:1; font-size:1.05em;" title="${item.name}">
                             ${item.name}
                             ${item.isPrimary ? '<span style="font-size:0.7em; color:#ef4444; margin-left:5px; font-weight:normal;">[主要]</span>' : ''}
                         </div>
-                        <div style="display:flex; align-items:center;">
-                            <div style="margin-right:10px; display:flex; align-items:center;">${tagsHtml}</div>
-                            <div class="wb-icon-action btn-add-tag" data-book="${item.name}" title="添加标签" style="color:var(--SmartThemeQuoteColor, #7c5cbd);"><i class="fa-solid fa-pen-to-square"></i></div>
+                        <div class="wb-tag-item-actions">
+                            <div class="wb-tag-badges">${tagsHtml}</div>
+                            <button class="wb-dialog-icon wb-icon-action btn-add-tag" type="button" data-book="${item.name}" aria-label="添加标签"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i></button>
                         </div>
                     </div>
                 `;
@@ -3111,8 +3108,8 @@ export const UI = {
             if (left + rect.width > window.innerWidth) left = x - rect.width - 5;
             if (top + rect.height > window.innerHeight) top = y - rect.height - 5;
 
-            tipEl.style.left = left + 'px';
-            tipEl.style.top = top + 'px';
+            tipEl.style.left = Math.max(8, Math.min(left, window.innerWidth - rect.width - 8)) + 'px';
+            tipEl.style.top = Math.max(8, Math.min(top, window.innerHeight - rect.height - 8)) + 'px';
         };
         const hide = () => { tipEl.classList.remove('show', 'blue', 'green'); };
 

@@ -95,28 +95,59 @@ function renderComparison(panel, leftName, rightName, left, right) {
     const result = compareEntries(left, right);
     const books = document.createElement('div');
     books.className = 'wb-pro-compare-grid';
-    for (const [name, entries] of [[leftName, left], [rightName, right]]) {
-        const card = document.createElement('div');
-        const title = document.createElement('strong');
+    for (const [side, name, entries] of [['左侧世界书', leftName, left], ['右侧世界书', rightName, right]]) {
+        const card = document.createElement('article');
+        card.className = 'wb-library-comparison-book';
+        const label = document.createElement('small');
+        label.textContent = side;
+        const title = document.createElement('h3');
         title.textContent = name;
-        card.append(title);
-        paragraph(card, `${entries.length} 条 · 启用 ${entries.filter(entry => !entry.disable).length} 条`);
+        card.append(label, title);
+        paragraph(card, `共 ${entries.length} 条，启用 ${entries.filter(entry => !entry.disable).length} 条`);
         books.append(card);
     }
-    panel.replaceChildren(books);
-    paragraph(panel, `正文完全相同 ${result.equalContent} 条（重复正文逐条计数）`);
-    paragraph(panel, `相同 UID 的条目中，字段相同 ${result.equalEntries} 条，存在差异 ${result.differentEntries} 条。仅左侧有 ${result.leftOnly} 个 UID，仅右侧有 ${result.rightOnly} 个 UID。`);
+
+    const metrics = document.createElement('dl');
+    metrics.className = 'wb-library-metrics';
+    for (const [id, label, count] of [
+        ['matching-content', '正文完全相同', result.equalContent],
+        ['matching-entries', '同 UID 的字段相同', result.equalEntries],
+        ['different-entries', '同 UID 存在字段差异', result.differentEntries],
+        ['left-only', '左侧独有 UID', result.leftOnly],
+        ['right-only', '右侧独有 UID', result.rightOnly],
+    ]) {
+        const metric = document.createElement('div');
+        metric.dataset.metric = id;
+        const name = document.createElement('dt');
+        name.textContent = label;
+        const value = document.createElement('dd');
+        value.textContent = `${count} 条`;
+        metric.append(name, value);
+        metrics.append(metric);
+    }
+    const note = document.createElement('p');
+    note.className = 'wb-library-result-note';
+    note.textContent = '重复正文逐条计数。';
+
+    const differences = document.createElement('section');
+    differences.className = 'wb-library-differences';
+    const heading = document.createElement('h3');
+    heading.textContent = '条目差异';
+    differences.append(heading);
     if (result.differences.length) {
         const list = document.createElement('ul');
         for (const item of result.differences) {
             const row = document.createElement('li');
+            const title = document.createElement('strong');
             const label = item.left === item.right ? item.left : `${item.left || '未命名'} → ${item.right || '未命名'}`;
-            row.textContent = `#${item.uid} ${label || '未命名'} · ${item.fields.map(field => FIELD_LABELS.get(field) ?? field).join('、')}`;
+            title.textContent = `#${item.uid} ${label || '未命名'}`;
+            row.append(title);
+            paragraph(row, item.fields.map(field => FIELD_LABELS.get(field) ?? field).join('、'));
             list.append(row);
         }
-        panel.append(list);
+        differences.append(list);
         if (result.differentEntries > result.differences.length) {
-            paragraph(panel, `列出前 ${result.differences.length} 条有差异的记录。`);
+            paragraph(differences, `列出前 ${result.differences.length} 条有差异的记录。`);
         }
     }
     for (const [label, examples, total] of [['仅左侧', result.leftExamples, result.leftOnly], ['仅右侧', result.rightExamples, result.rightOnly]]) {
@@ -127,9 +158,11 @@ function renderComparison(panel, leftName, rightName, left, right) {
             detail.append(summary);
             for (const entry of examples) paragraph(detail, `#${entry.uid} ${entry.comment || '未命名'}`);
             if (total > examples.length) paragraph(detail, `列出前 ${examples.length} 条。`);
-            panel.append(detail);
+            differences.append(detail);
         }
     }
+    panel.replaceChildren(books, metrics, note);
+    if (differences.childElementCount > 1) panel.append(differences);
 }
 
 function referenceSummary(bindings, chatName, name) {
@@ -152,36 +185,51 @@ export async function openLibraryTools(UI) {
     overlay.id = 'wb-library-tools';
     overlay.className = 'wb-sort-modal-overlay';
     overlay.innerHTML = `
-        <div class="wb-sort-modal wb-pro-modal" role="dialog" aria-modal="true" aria-labelledby="wb-library-title">
-            <div class="wb-sort-header">
-                <span id="wb-library-title">世界书比较与批量管理</span>
+        <div class="wb-sort-modal wb-pro-modal wb-library-dialog" role="dialog" aria-modal="true" aria-labelledby="wb-library-title">
+            <div class="wb-sort-header wb-library-header">
+                <h2 class="wb-library-title" id="wb-library-title">整理书库</h2>
                 <button type="button" data-action="close" class="wb-btn-black">关闭</button>
             </div>
-            <div class="wb-pro-body">
-                <div class="wb-pro-library-controls">
-                    <input type="search" class="wb-input-dark" placeholder="搜索书名" aria-label="搜索世界书">
-                    <label><input type="checkbox" data-action="similar"> 仅相似书名</label>
+            <div class="wb-pro-body wb-library-body" data-view="library">
+                <div class="wb-pro-library-controls wb-library-controls">
+                    <input type="search" class="wb-input-dark wb-library-search" placeholder="搜索书名" aria-label="搜索世界书">
+                    <label class="wb-library-filter">
+                        <input type="checkbox" data-action="similar">
+                        <span>仅相似书名</span>
+                    </label>
                 </div>
-                <fieldset class="wb-pro-list" aria-label="选择要管理的世界书"></fieldset>
-                <div class="wb-pro-actions">
+                <fieldset class="wb-pro-list wb-library-list" aria-label="选择要管理的世界书"></fieldset>
+                <div class="wb-library-pagination" role="group" aria-label="世界书分页">
                     <button type="button" data-action="previous" class="wb-btn-black">上一页</button>
-                    <span data-output="page"></span>
+                    <span class="wb-library-page-count" data-output="page" aria-live="polite"></span>
                     <button type="button" data-action="next" class="wb-btn-black">下一页</button>
                 </div>
-                <div class="wb-pro-actions">
-                    <span data-output="selection" aria-live="polite"></span>
-                    <button type="button" data-action="clear" class="wb-btn-black">清空选择</button>
-                    <button type="button" data-action="compare" class="wb-btn-rect">比较两本</button>
-                    <button type="button" data-action="delete" class="wb-btn-black">删除所选</button>
+                <div class="wb-library-actions" role="group" aria-label="对所选世界书的操作">
+                    <div class="wb-library-selection">
+                        <span data-output="selection" aria-live="polite"></span>
+                        <button type="button" data-action="clear" class="wb-btn-black">清空选择</button>
+                    </div>
+                    <div class="wb-library-action-buttons">
+                        <button type="button" data-action="compare" class="wb-btn-rect">比较两本</button>
+                        <button type="button" data-action="delete" class="wb-btn-black">删除所选</button>
+                    </div>
                 </div>
                 <div class="wb-pro-status" role="status" data-output="status"></div>
                 <section class="wb-pro-reference" aria-label="绑定引用" aria-live="polite" hidden></section>
-                <section class="wb-pro-compare" aria-label="比较结果" aria-live="polite" hidden></section>
+            </div>
+            <div class="wb-library-result" data-view="comparison" hidden>
+                <div class="wb-library-result-header">
+                    <button type="button" data-action="back" class="wb-btn-black"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> 返回书库</button>
+                </div>
+                <section class="wb-library-result-scroll wb-pro-compare" aria-label="比较结果" aria-live="polite" tabindex="0"></section>
             </div>
         </div>`;
     const find = selector => overlay.querySelector(selector);
     const button = action => find(`[data-action="${action}"]`);
     const output = key => find(`[data-output="${key}"]`);
+    const title = find('#wb-library-title');
+    const library = find('[data-view="library"]');
+    const resultView = find('[data-view="comparison"]');
     const search = find('input[type="search"]');
     const list = find('fieldset');
     const reference = find('.wb-pro-reference');
@@ -189,26 +237,32 @@ export async function openLibraryTools(UI) {
     const selected = new Set();
     let books = [];
     let page = 0;
+    let pages = 1;
     let busy = 'initial';
     let referenceRequest;
+    let comparisonRequest;
+    let shelfScroll;
 
     function syncControls() {
         output('selection').textContent = selected.size ? `已选 ${selected.size} 本` : '选两本世界书即可比较';
+        button('clear').hidden = selected.size === 0;
         button('clear').disabled = Boolean(busy) || selected.size === 0;
         button('compare').disabled = Boolean(busy) || selected.size !== 2;
         button('delete').disabled = Boolean(busy) || selected.size === 0;
+        button('previous').disabled = Boolean(busy) || page === 0;
+        button('next').disabled = Boolean(busy) || page >= pages - 1;
     }
 
     function renderBooks() {
         const term = search.value.normalize('NFKC').trim().toLowerCase();
         const onlySimilar = button('similar').checked;
         const matches = books.filter(book => (!onlySimilar || book.similar > 1) && book.searchName.includes(term));
-        const pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+        pages = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
         page = Math.min(page, pages - 1);
         const fragment = document.createDocumentFragment();
         for (const book of matches.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)) {
             const row = document.createElement('div');
-            row.className = 'wb-pro-row';
+            row.className = 'wb-pro-row wb-library-row';
             const label = document.createElement('label');
             label.className = 'wb-pro-row-main';
             const checkbox = document.createElement('input');
@@ -216,16 +270,22 @@ export async function openLibraryTools(UI) {
             checkbox.checked = selected.has(book.name);
             checkbox.dataset.book = book.name;
             const name = document.createElement('span');
+            name.className = 'wb-library-row-name';
             name.textContent = book.name;
-            label.append(checkbox, name);
+            name.title = book.name;
+            const title = document.createElement('span');
+            title.className = 'wb-library-row-text';
+            title.append(name);
             if (book.similar > 1) {
                 const group = document.createElement('small');
+                group.className = 'wb-library-row-similarity';
                 group.textContent = `相似组 ${book.similar} 本`;
-                label.append(group);
+                title.append(group);
             }
+            label.append(checkbox, title);
             const references = document.createElement('button');
             references.type = 'button';
-            references.className = 'wb-btn-black';
+            references.className = 'wb-btn-black wb-library-reference-button';
             references.textContent = '查看引用';
             references.dataset.reference = book.name;
             references.setAttribute('aria-label', `查看「${book.name}」的引用`);
@@ -235,8 +295,6 @@ export async function openLibraryTools(UI) {
         list.replaceChildren(fragment);
         if (!matches.length) paragraph(list, onlySimilar ? '没有匹配的相似书名。' : '没有匹配的世界书。');
         output('page').textContent = `${page + 1} / ${pages} 页 · ${matches.length} 本`;
-        button('previous').disabled = Boolean(busy) || page === 0;
-        button('next').disabled = Boolean(busy) || page >= pages - 1;
         syncControls();
     }
 
@@ -247,18 +305,20 @@ export async function openLibraryTools(UI) {
         search.disabled = locked;
         button('similar').disabled = locked;
         button('close').disabled = task === 'delete';
-        if (locked) {
-            button('previous').disabled = true;
-            button('next').disabled = true;
-            syncControls();
-        } else {
-            renderBooks();
-        }
+        syncControls();
     }
 
-    function clearComparison() {
+    function returnToLibrary() {
+        if (resultView.hidden) return;
+        comparisonRequest = undefined;
+        if (busy === 'compare') setBusy(null);
+        resultView.hidden = true;
         comparison.replaceChildren();
-        comparison.hidden = true;
+        library.hidden = false;
+        title.textContent = '整理书库';
+        library.scrollTop = shelfScroll.body;
+        list.scrollTop = shelfScroll.list;
+        button('compare').focus({ preventScroll: true });
     }
 
     async function showReferences(name) {
@@ -296,6 +356,13 @@ export async function openLibraryTools(UI) {
         if (previousFocus?.isConnected) previousFocus.focus();
     };
     button('close').onclick = () => overlay.remove();
+    button('back').onclick = returnToLibrary;
+    overlay.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || resultView.hidden) return;
+        event.preventDefault();
+        event.stopPropagation();
+        returnToLibrary();
+    });
     overlay.onclick = event => { if (event.target === overlay) overlay.remove(); };
     button('close').focus();
 
@@ -305,7 +372,6 @@ export async function openLibraryTools(UI) {
         const { book } = checkbox.dataset;
         if (checkbox.checked) selected.add(book);
         else selected.delete(book);
-        clearComparison();
         syncControls();
     };
     list.onclick = event => {
@@ -313,31 +379,39 @@ export async function openLibraryTools(UI) {
         if (target && !busy) void showReferences(target.dataset.reference);
     };
     search.oninput = UI.debounce(() => {
-        if (busy || !overlay.isConnected) return;
+        if (!overlay.isConnected) return;
         page = 0;
         renderBooks();
     }, 100);
     button('similar').onchange = () => { page = 0; renderBooks(); };
     button('previous').onclick = () => { page--; renderBooks(); };
     button('next').onclick = () => { page++; renderBooks(); };
-    button('clear').onclick = () => { selected.clear(); clearComparison(); renderBooks(); };
+    button('clear').onclick = () => { selected.clear(); renderBooks(); };
     button('compare').onclick = async () => {
         if (busy || selected.size !== 2) return;
         const [left, right] = selected;
+        const request = Symbol();
+        comparisonRequest = request;
+        shelfScroll = { body: library.scrollTop, list: list.scrollTop };
         setBusy('compare');
-        comparison.hidden = false;
+        library.hidden = true;
+        resultView.hidden = false;
+        title.textContent = '世界书对比';
         comparison.replaceChildren();
         paragraph(comparison, '正在读取所选的两本世界书…');
+        comparison.scrollTop = 0;
+        button('back').focus({ preventScroll: true });
         try {
             await Actions.flushPendingSave();
-            if (!overlay.isConnected) return;
+            if (!overlay.isConnected || comparisonRequest !== request) return;
             const [leftEntries, rightEntries] = await Promise.all([API.loadBook(left), API.loadBook(right)]);
-            if (overlay.isConnected) renderComparison(comparison, left, right, leftEntries, rightEntries);
+            if (overlay.isConnected && comparisonRequest === request) renderComparison(comparison, left, right, leftEntries, rightEntries);
         } catch (error) {
+            if (!overlay.isConnected || comparisonRequest !== request) return;
             comparison.replaceChildren();
             paragraph(comparison, `比较失败。${error.message}`);
         } finally {
-            if (overlay.isConnected) setBusy(null);
+            if (overlay.isConnected && comparisonRequest === request) setBusy(null);
         }
     };
     button('delete').onclick = async () => {
@@ -362,7 +436,6 @@ export async function openLibraryTools(UI) {
             for (const name of selected) if (!remaining.has(name)) selected.delete(name);
             referenceRequest = undefined;
             reference.hidden = true;
-            clearComparison();
             STATE.isManageDirty = true;
             await Actions.refreshAllContext();
             output('status').textContent = `已删除 ${deleted.length} 本${failed.length ? `，${failed.length} 项需要核对` : ''}。`;
@@ -377,6 +450,7 @@ export async function openLibraryTools(UI) {
             output('status').textContent = `批量删除未完成。${error.message}`;
         } finally {
             setBusy(null);
+            renderBooks();
         }
     };
 
@@ -391,6 +465,9 @@ export async function openLibraryTools(UI) {
     } catch (error) {
         output('status').textContent = `读取世界书名称失败。${error.message}`;
     } finally {
-        if (overlay.isConnected) setBusy(null);
+        if (overlay.isConnected) {
+            setBusy(null);
+            renderBooks();
+        }
     }
 }
