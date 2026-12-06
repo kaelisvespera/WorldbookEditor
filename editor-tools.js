@@ -349,11 +349,12 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
     (form.querySelector('input:not([type=radio]), select') ?? close).focus();
 }
 
-export function openEntryEditor(ui, entry, trigger) {
+export function openEntryEditor(entry, trigger) {
     document.getElementById('wb-content-popup-overlay')?.remove();
+    const previousFocus = trigger ?? document.activeElement;
     const overlay = document.createElement('div');
     overlay.id = 'wb-content-popup-overlay';
-    overlay.className = 'wb-modal-overlay';
+    overlay.className = 'wb-modal-overlay wb-entry-editor-overlay';
     const bookName = STATE.currentBookName;
     const matchSources = [
         ['matchCharacterDescription', '角色描述'], ['matchCharacterPersonality', '角色性格'],
@@ -361,39 +362,101 @@ export function openEntryEditor(ui, entry, trigger) {
         ['matchCharacterDepthPrompt', '角色备注'], ['matchCreatorNotes', '创作者注释'],
     ];
     overlay.innerHTML = `
-        <section class="wb-content-popup" role="dialog" aria-modal="true" aria-labelledby="wb-entry-editor-title">
-            <div class="wb-popup-header" id="wb-entry-editor-title"></div>
-            <textarea rows="2" name="key" class="wb-popup-input-keys" aria-label="主要关键词" placeholder="主要关键词（每行一个）"></textarea>
-            <textarea name="content" class="wb-popup-textarea" aria-label="条目正文" placeholder="在此编辑内容..."></textarea>
-            <details class="wb-entry-advanced">
-                <summary>高级设置</summary>
-                <div class="wb-entry-advanced-grid">
-                    <label>次要关键词<textarea name="keysecondary" class="wb-input-dark" rows="2" placeholder="每行一个"></textarea></label>
-                    <label>次要关键词逻辑<select name="selectiveLogic" class="wb-input-dark"><option value="0">至少匹配一个</option><option value="3">全部匹配</option><option value="1">不能全部匹配</option><option value="2">全部不匹配</option></select></label>
-                    <label><input type="checkbox" name="selective"> 启用次要关键词</label>
-                    <label>触发策略<select name="strategy" class="wb-input-dark"><option value="constant">蓝灯</option><option value="selective">绿灯</option><option value="vectorized">向量化</option></select></label>
-                    <label>@D 消息角色<select name="role" class="wb-input-dark">${optionMarkup(ROLES)}</select></label>
-                    <label>Outlet 出口名称<input name="outletName" class="wb-input-dark"></label>
-                    <label>扫描深度<input type="number" name="scanDepth" min="0" max="1000" step="1" class="wb-input-dark" placeholder="沿用全局设置"></label>
-                    <label><input type="checkbox" name="useProbability"> 按概率激活</label>
-                    <label>激活概率 (%)<input type="number" name="probability" min="0" max="100" step="any" class="wb-input-dark"></label>
-                    <label><input type="checkbox" name="excludeRecursion"> 不被递归激活</label>
-                    <label><input type="checkbox" name="preventRecursion"> 不触发其他条目</label>
-                    <label>递归延迟层级<input type="number" name="delayUntilRecursion" min="0" step="1" class="wb-input-dark" placeholder="留空为关闭"></label>
-                    <label>黏性消息数<input type="number" name="sticky" min="0" step="1" class="wb-input-dark" placeholder="留空为关闭"></label>
-                    <label>冷却消息数<input type="number" name="cooldown" min="0" step="1" class="wb-input-dark" placeholder="留空为关闭"></label>
-                    <label>延迟消息数<input type="number" name="delay" min="0" step="1" class="wb-input-dark" placeholder="留空为关闭"></label>
-                    <fieldset>
+        <section class="wb-content-popup wb-entry-editor" role="dialog" aria-modal="true" aria-labelledby="wb-entry-editor-title">
+            <div class="wb-entry-editor-header">
+                <h2 class="wb-popup-header" id="wb-entry-editor-title"></h2>
+                <button type="button" class="wb-entry-editor-close" aria-label="关闭条目编辑器"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+            </div>
+            <div class="wb-entry-editor-tabs" role="tablist" aria-label="条目编辑">
+                <button type="button" class="wb-entry-editor-tab" id="wb-entry-editor-body-tab" role="tab" aria-selected="true" aria-controls="wb-entry-editor-body">正文</button>
+                <button type="button" class="wb-entry-editor-tab" id="wb-entry-editor-settings-tab" role="tab" aria-selected="false" aria-controls="wb-entry-editor-settings" tabindex="-1">高级设置</button>
+            </div>
+            <div class="wb-entry-editor-scroll">
+                <div class="wb-entry-editor-pane wb-entry-editor-body" id="wb-entry-editor-body" role="tabpanel" aria-labelledby="wb-entry-editor-body-tab">
+                    <label class="wb-entry-editor-field"><span>主要关键词 <small>每行一个</small></span>
+                        <textarea rows="3" name="key" class="wb-popup-input-keys"></textarea>
+                    </label>
+                    <label class="wb-entry-editor-field"><span>条目正文</span>
+                        <textarea rows="10" name="content" class="wb-popup-textarea wb-entry-editor-text"></textarea>
+                    </label>
+                </div>
+                <div class="wb-entry-editor-pane" id="wb-entry-editor-settings" role="tabpanel" aria-labelledby="wb-entry-editor-settings-tab" hidden>
+                    <fieldset class="wb-entry-editor-group">
+                        <legend>触发规则</legend>
+                        <div class="wb-entry-editor-grid">
+                            <label class="wb-entry-editor-field">触发策略<select name="strategy" class="wb-input-dark"><option value="constant">蓝灯</option><option value="selective">绿灯</option><option value="vectorized">向量化</option></select></label>
+                            <label class="wb-entry-editor-field">扫描深度<input type="number" name="scanDepth" min="0" max="1000" step="1" class="wb-input-dark" placeholder="沿用全局设置"></label>
+                            <label class="wb-entry-editor-field">次要关键词<textarea name="keysecondary" class="wb-input-dark" rows="3" placeholder="每行一个"></textarea></label>
+                            <label class="wb-entry-editor-field">次要关键词逻辑<select name="selectiveLogic" class="wb-input-dark"><option value="0">至少匹配一个</option><option value="3">全部匹配</option><option value="1">不能全部匹配</option><option value="2">全部不匹配</option></select></label>
+                            <label class="wb-entry-editor-check"><input type="checkbox" name="selective"> 启用次要关键词</label>
+                            <label class="wb-entry-editor-check"><input type="checkbox" name="useProbability"> 按概率激活</label>
+                            <label class="wb-entry-editor-field">激活概率 (%)<input type="number" name="probability" min="0" max="100" step="any" class="wb-input-dark"></label>
+                        </div>
+                    </fieldset>
+                    <fieldset class="wb-entry-editor-group">
+                        <legend>插入设置</legend>
+                        <div class="wb-entry-editor-grid">
+                            <label class="wb-entry-editor-field">@D 消息角色<select name="role" class="wb-input-dark">${optionMarkup(ROLES)}</select></label>
+                            <label class="wb-entry-editor-field">Outlet 出口名称<input name="outletName" class="wb-input-dark"></label>
+                        </div>
+                    </fieldset>
+                    <fieldset class="wb-entry-editor-group">
+                        <legend>递归与时效</legend>
+                        <div class="wb-entry-editor-grid">
+                            <label class="wb-entry-editor-check"><input type="checkbox" name="excludeRecursion"> 不被递归激活</label>
+                            <label class="wb-entry-editor-check"><input type="checkbox" name="preventRecursion"> 不触发其他条目</label>
+                            <label class="wb-entry-editor-field">递归延迟层级<input type="number" name="delayUntilRecursion" min="0" step="1" class="wb-input-dark" placeholder="留空为关闭"></label>
+                            <label class="wb-entry-editor-field">黏性消息数<input type="number" name="sticky" min="0" step="1" class="wb-input-dark" placeholder="留空为关闭"></label>
+                            <label class="wb-entry-editor-field">冷却消息数<input type="number" name="cooldown" min="0" step="1" class="wb-input-dark" placeholder="留空为关闭"></label>
+                            <label class="wb-entry-editor-field">延迟消息数<input type="number" name="delay" min="0" step="1" class="wb-input-dark" placeholder="留空为关闭"></label>
+                        </div>
+                    </fieldset>
+                    <fieldset class="wb-entry-editor-group">
                         <legend>额外匹配来源</legend>
-                        ${matchSources.map(([name, label]) => `<label><input type="checkbox" name="${name}"> ${label}</label>`).join('')}
+                        <div class="wb-entry-editor-grid">
+                            ${matchSources.map(([name, label]) => `<label class="wb-entry-editor-check"><input type="checkbox" name="${name}"> ${label}</label>`).join('')}
+                        </div>
                     </fieldset>
                 </div>
-            </details>
-            <div class="wb-popup-footer"><button type="button" class="wb-btn-black btn-cancel">取消</button><button type="button" class="wb-btn-black btn-save">保存</button></div>
+            </div>
+            <div class="wb-popup-footer wb-entry-editor-footer">
+                <button type="button" class="btn-cancel wb-entry-editor-cancel">取消</button>
+                <button type="button" class="btn-save wb-entry-editor-save">保存</button>
+            </div>
         </section>
     `;
     const popup = overlay.firstElementChild;
-    popup.querySelector('.wb-popup-header').textContent = entry.comment || '未命名条目';
+    popup.querySelector('#wb-entry-editor-title').textContent = entry.comment || '未命名条目';
+    const tabs = [...popup.querySelectorAll('[role="tab"]')];
+    const panes = [...popup.querySelectorAll('[role="tabpanel"]')];
+    const scroll = popup.querySelector('.wb-entry-editor-scroll');
+    const scrollPositions = [0, 0];
+    let activeTab = 0;
+    const showTab = index => {
+        if (index === activeTab) return;
+        scrollPositions[activeTab] = scroll.scrollTop;
+        activeTab = index;
+        tabs.forEach((tab, i) => {
+            const selected = i === index;
+            tab.setAttribute('aria-selected', String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+            panes[i].hidden = !selected;
+        });
+        scroll.scrollTop = scrollPositions[index];
+    };
+    tabs.forEach((tab, index) => {
+        tab.onclick = () => {
+            showTab(index);
+            tab.focus();
+        };
+        tab.onkeydown = e => {
+            const next = { ArrowLeft: 1 - index, ArrowRight: 1 - index, Home: 0, End: 1 }[e.key];
+            if (next === undefined) return;
+            e.preventDefault();
+            showTab(next);
+            tabs[next].focus();
+        };
+    });
     const defaults = { selectiveLogic: 0, role: 0, probability: 100, selective: true, useProbability: true };
     const dirty = new Set();
     for (const field of popup.querySelectorAll('[name]')) {
@@ -407,18 +470,34 @@ export function openEntryEditor(ui, entry, trigger) {
         field.addEventListener('input', () => dirty.add(field));
         field.addEventListener('change', () => dirty.add(field));
     }
-    const close = () => {
-        overlay.remove();
-        trigger?.focus();
+    const remove = overlay.remove.bind(overlay);
+    let saving = false;
+    overlay.remove = () => {
+        if (saving) return;
+        remove();
+        if (previousFocus?.isConnected) previousFocus.focus();
     };
+    const close = () => overlay.remove();
     popup.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
+            e.preventDefault();
             e.stopPropagation();
             close();
+        } else if (e.key === 'Tab') {
+            const focusable = [...popup.querySelectorAll('button, input, select, textarea')]
+                .filter(field => !field.disabled && field.tabIndex >= 0 && !field.closest('[hidden], [inert]'));
+            const boundary = e.shiftKey ? focusable[0] : focusable.at(-1);
+            if (document.activeElement === boundary) {
+                e.preventDefault();
+                (e.shiftKey ? focusable.at(-1) : focusable[0]).focus();
+            }
         }
     });
+    popup.querySelector('.wb-entry-editor-close').onclick = close;
     popup.querySelector('.btn-cancel').onclick = close;
-    popup.querySelector('.btn-save').onclick = () => {
+    const saveButton = popup.querySelector('.btn-save');
+    saveButton.onclick = async () => {
+        if (saving) return;
         if (STATE.currentBookName !== bookName || !STATE.entries.includes(entry)) {
             toastr.warning('该条目已更新，请重新打开编辑。');
             return;
@@ -426,7 +505,11 @@ export function openEntryEditor(ui, entry, trigger) {
         const patch = {};
         for (const field of dirty) {
             const name = field.name;
-            if (!field.reportValidity()) return;
+            if (!field.validity.valid) {
+                showTab(panes.indexOf(field.closest('[role="tabpanel"]')));
+                field.reportValidity();
+                return;
+            }
             if (name === 'strategy') {
                 patch.constant = field.value === 'constant';
                 patch.vectorized = field.value === 'vectorized';
@@ -444,14 +527,35 @@ export function openEntryEditor(ui, entry, trigger) {
                 patch[name] = field.value;
             }
         }
-        if (Object.keys(patch).length) {
-            Actions.updateEntry(entry.uid, draft => Object.assign(draft, patch));
-            ui.invalidateSearchTextCache(entry);
-            ui.updateCardStatus(entry.uid);
+        if (!Object.keys(patch).length) {
+            close();
+            return;
         }
-        close();
+        saving = true;
+        saveButton.disabled = true;
+        saveButton.textContent = '保存中…';
+        panes.forEach(pane => { pane.inert = true; });
+        popup.setAttribute('aria-busy', 'true');
+        let saved = false;
+        try {
+            await Actions.saveEntryFields(bookName, entry, patch);
+            saved = true;
+        } catch (error) {
+            toastr.error(`保存条目失败。${error.message}`);
+        } finally {
+            saving = false;
+            saveButton.disabled = false;
+            saveButton.textContent = '保存';
+            panes.forEach(pane => { pane.inert = false; });
+            popup.removeAttribute('aria-busy');
+        }
+        if (saved) {
+            close();
+        } else {
+            saveButton.focus();
+        }
     };
     overlay.onclick = e => { if (e.target === overlay) close(); };
     document.body.appendChild(overlay);
-    popup.querySelector('.btn-cancel').focus();
+    tabs[0].focus();
 }

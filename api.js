@@ -76,13 +76,13 @@ async function deleteDocument(name, options) {
     return true;
 }
 
-async function saveTransferDocument(name, data, previous) {
+async function saveDocumentOrRestore(name, data, previous) {
     try {
         await saveDocument(name, data);
     } catch (error) {
         // TT 暂存立即保存失败的文档。恢复原快照，避免之后自动提交这次部分操作。
         if (globalThis.__TAURITAVERN__) {
-            await saveDocument(name, previous).catch(restoreError => logger.warn('清理未完成的移动保存失败', restoreError));
+            await saveDocument(name, previous).catch(restoreError => logger.warn('恢复写入失败前的世界书快照失败', restoreError));
         }
         throw error;
     }
@@ -477,6 +477,33 @@ export const API = {
         });
     },
 
+    saveEntryFields(name, uid, patch) {
+        const changes = structuredClone(patch);
+        return queueBookChange(async () => {
+            if (!await this.worldbookExists(name)) throw new Error(`世界书不存在：${name}`);
+            const document = await readDocument(name);
+            const previous = document.entries?.[uid];
+            if (!previous) throw new Error('原生世界书中已找不到该条目');
+            const entry = { ...previous, ...changes };
+            const next = { ...document, entries: { ...document.entries, [uid]: entry } };
+            await saveDocumentOrRestore(name, next, document);
+            if (!globalThis.__TAURITAVERN__) {
+                // ST 的保存接口不检查 HTTP 状态，直接从原生接口核对落盘字段。
+                try {
+                    const persisted = await postJson('/api/worldinfo/get', { name }, '核对原生世界书失败');
+                    const saved = persisted.entries?.[uid];
+                    if (!saved || Object.keys(changes).some(key => JSON.stringify(saved[key]) !== JSON.stringify(changes[key]))) {
+                        throw new Error('酒馆没有保存此次修改，可以重试');
+                    }
+                } catch (error) {
+                    hostWorldInfo.worldInfoCache?.set(name, document);
+                    throw error;
+                }
+            }
+            return structuredClone(entry);
+        });
+    },
+
     transferBookEntries(sourceName, uids, targetName, move = false) {
         if (move && sourceName === targetName) throw new Error('移动条目需要选择另一本世界书');
         const selected = new Set(Array.from(uids, String));
@@ -513,7 +540,7 @@ export const API = {
                     targetEntries[copy.uid] = copy;
                     return copy;
                 });
-                await saveTransferDocument(targetName, { ...target, entries: targetEntries }, target);
+                await saveDocumentOrRestore(targetName, { ...target, entries: targetEntries }, target);
                 if (!move) {
                     return {
                         count: copies.length,
@@ -529,7 +556,7 @@ export const API = {
             }
             const remaining = Object.entries(source.entries || {}).filter(([, entry]) => !selected.has(String(entry.uid)));
             try {
-                await saveTransferDocument(sourceName, { ...source, entries: Object.fromEntries(remaining) }, source);
+                await saveDocumentOrRestore(sourceName, { ...source, entries: Object.fromEntries(remaining) }, source);
             } catch (error) {
                 throw new Error(`已复制到「${targetName}」，源书删除未完成。重新执行同一移动可重试删除。${error.message}`, { cause: error });
             }

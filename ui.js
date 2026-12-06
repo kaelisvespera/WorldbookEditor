@@ -22,6 +22,9 @@ export const UI = {
     updateGlider(tabName) {
         const glider = document.querySelector('.wb-tab-glider');
         const targetTab = document.querySelector(`.wb-tab[data-tab="${tabName}"]`);
+        document.querySelectorAll('.wb-tabs .wb-tab').forEach(tab => {
+            tab.setAttribute('aria-pressed', String(tab === targetTab));
+        });
         if (glider && targetTab) {
             const width = targetTab.offsetWidth;
             const left = targetTab.offsetLeft;
@@ -74,13 +77,13 @@ export const UI = {
         panel.id = CONFIG.id;
         panel.innerHTML = `
             <div class="wb-header-bar">
-                <div class="wb-tabs">
-                    <div class="wb-tab-glider"></div>
-                    <div class="wb-tab active" data-tab="editor"><i class="fa-solid fa-pen-to-square"></i> 编辑世界书</div>
-                    <div class="wb-tab" data-tab="binding"><i class="fa-solid fa-link"></i> 绑定世界书</div>
-                    <div class="wb-tab" data-tab="manage"><i class="fa-solid fa-list-check"></i> 管理世界书</div>
-                </div>
-                <div id="wb-close" class="wb-header-close" title="关闭"><i class="fa-solid fa-xmark"></i></div>
+                <nav class="wb-tabs" aria-label="世界书管理视图">
+                    <div class="wb-tab-glider" aria-hidden="true"></div>
+                    <button class="wb-tab active" type="button" data-tab="editor" aria-label="编辑世界书" aria-controls="wb-view-editor" aria-pressed="true"><i class="fa-solid fa-pen-to-square" aria-hidden="true"></i><span class="wb-tab-label-full">编辑世界书</span><span class="wb-tab-label-short" aria-hidden="true">编辑</span></button>
+                    <button class="wb-tab" type="button" data-tab="binding" aria-label="绑定世界书" aria-controls="wb-view-binding" aria-pressed="false"><i class="fa-solid fa-link" aria-hidden="true"></i><span class="wb-tab-label-full">绑定世界书</span><span class="wb-tab-label-short" aria-hidden="true">绑定</span></button>
+                    <button class="wb-tab" type="button" data-tab="manage" aria-label="管理世界书" aria-controls="wb-view-manage" aria-pressed="false"><i class="fa-solid fa-list-check" aria-hidden="true"></i><span class="wb-tab-label-full">管理世界书</span><span class="wb-tab-label-short" aria-hidden="true">管理</span></button>
+                </nav>
+                <button id="wb-close" class="wb-header-close" type="button" title="关闭" aria-label="关闭世界书管理器"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
             </div>
 
             <div class="wb-content">
@@ -129,16 +132,22 @@ export const UI = {
                         <button class="wb-btn-circle interactable" id="btn-group-sort" title="分组排序管理"><i class="fa-solid fa-arrow-down-9-1"></i></button>
                         <button class="wb-btn-circle" id="btn-sort-priority" title="列表按优先级重排"><i class="fa-solid fa-filter"></i></button>
                         <button class="wb-btn-circle" id="btn-add-entry" title="新建条目"><i class="fa-solid fa-plus"></i></button>
-                        <button class="wb-btn-circle" id="wb-toggle-entry-selection" type="button" title="多选条目" aria-label="多选条目" aria-pressed="false"><i class="fa-solid fa-list-check"></i></button>
+                        <button class="wb-btn-circle" id="wb-toggle-entry-selection" type="button" title="多选条目" aria-label="多选条目" aria-controls="wb-entry-selection" aria-pressed="false"><i class="fa-solid fa-list-check" aria-hidden="true"></i></button>
                     </div>
-                    <div class="wb-entry-selection" id="wb-entry-selection" hidden>
-                        <output aria-live="polite" id="wb-entry-selection-count">已选 0 条</output>
-                        <button class="wb-btn-rect" type="button" data-entry-tool="all">全选筛选结果</button>
-                        <button class="wb-btn-rect" type="button" data-entry-tool="clear">清空选择</button>
-                        <button class="wb-btn-rect" type="button" data-entry-tool="change">批量修改</button>
-                        <button class="wb-btn-rect" type="button" data-entry-tool="transfer">复制／移动</button>
-                        <button class="wb-btn-rect" type="button" data-entry-tool="replace">查找和替换</button>
-                        <button class="wb-btn-rect" type="button" data-entry-tool="undo">撤销批量修改</button>
+                    <div class="wb-entry-selection" id="wb-entry-selection" role="group" aria-label="条目多选工具" hidden>
+                        <div class="wb-entry-selection-summary">
+                            <output aria-live="polite" id="wb-entry-selection-count">已选 0 条</output>
+                            <div class="wb-entry-selection-scope">
+                                <button class="wb-entry-selection-button" type="button" data-entry-tool="all" aria-label="全选筛选结果"><span class="wb-entry-selection-full">全选筛选结果</span><span class="wb-entry-selection-short" aria-hidden="true">全选</span></button>
+                                <button class="wb-entry-selection-button" type="button" data-entry-tool="clear" aria-label="清空选择"><span class="wb-entry-selection-full">清空选择</span><span class="wb-entry-selection-short" aria-hidden="true">清空</span></button>
+                            </div>
+                        </div>
+                        <div class="wb-entry-selection-actions">
+                            <button class="wb-entry-selection-button wb-entry-selection-primary" type="button" data-entry-tool="change">批量修改</button>
+                            <button class="wb-entry-selection-button" type="button" data-entry-tool="transfer">复制／移动</button>
+                            <button class="wb-entry-selection-button" type="button" data-entry-tool="replace" aria-label="查找和替换"><span class="wb-entry-selection-full">查找和替换</span><span class="wb-entry-selection-short" aria-hidden="true">替换</span></button>
+                            <button class="wb-entry-selection-button wb-entry-selection-undo" type="button" data-entry-tool="undo" title="撤销批量修改" aria-label="撤销批量修改"><i class="fa-solid fa-arrow-rotate-left" aria-hidden="true"></i><span class="wb-entry-selection-full">撤销批量修改</span></button>
+                        </div>
                     </div>
                     <div class="wb-list" id="wb-entry-list"></div>
                 </div>
@@ -229,6 +238,8 @@ export const UI = {
             selection.active = !selection.active;
             if (!selection.active) selection.uids.clear();
             this.syncEntrySelection();
+            this._virtual.needsCalibrate = true;
+            this._scheduleVirtualRender(true);
         };
         $('#wb-entry-selection').onclick = async e => {
             const button = e.target.closest('[data-entry-tool]');
@@ -1068,6 +1079,8 @@ export const UI = {
             if (!this._resizeBound) {
                 this._resizeBound = true;
                 window.addEventListener('resize', () => {
+                    const activeTab = document.querySelector('#enhanced-wb-panel-v6 .wb-tab.active');
+                    if (activeTab) this.updateGlider(activeTab.dataset.tab);
                     // 响应式布局变化后卡片高度可能改变，重新校准
                     this._virtual.needsCalibrate = true;
                     this._scheduleVirtualRender(true);
@@ -2376,7 +2389,7 @@ export const UI = {
             if (e.target.dataset.edit) {
                 const entry = STATE.entries.find(en => en.uid === Number(e.target.dataset.edit));
                 if (entry) {
-                    openEntryEditor(this, entry);
+                    openEntryEditor(entry);
                     overlay.remove();
                 }
             }
@@ -3212,7 +3225,7 @@ export const UI = {
                 }
             } else if (e.target.closest('.btn-preview')) {
                 const entry = STATE.entries.find(e => e.uid === uid);
-                if (entry) openEntryEditor(this, entry, e.target.closest('.btn-preview'));
+                if (entry) openEntryEditor(entry, e.target.closest('.btn-preview'));
             }
         });
     }

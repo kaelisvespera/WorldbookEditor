@@ -358,6 +358,24 @@ export const Actions = {
         }, 1500);
     },
 
+    async saveEntryFields(bookName, entry, patch) {
+        await this.flushPendingSave();
+        if (STATE.currentBookName !== bookName || bookLoad || !STATE.entries.includes(entry)) {
+            throw new Error('该条目已更新，请重新打开编辑');
+        }
+        const saved = await API.saveEntryFields(bookName, entry.uid, patch);
+        if (STATE.currentBookName !== bookName || !STATE.entries.includes(entry)) return;
+        const contentChanged = saved.content !== entry.content;
+        Object.assign(entry, saved);
+        editVersion++;
+        entryBatchUndo = undefined;
+        UI.syncEntryUndo?.();
+        UI.invalidateSearchTextCache(entry);
+        UI.updateCardStatus(entry.uid);
+        UI.scheduleStatsRefresh();
+        if (contentChanged) scheduleTokenCount(entry.content);
+    },
+
     queueEntrySave() {
         if (!STATE.currentBookName) return;
         editVersion++;
@@ -544,7 +562,7 @@ export const Actions = {
     },
 
     switchTheme() {
-      const currentTheme = localStorage.getItem(THEME_KEY) === 'light' ? 'dark' : 'light';
+      const currentTheme = (localStorage.getItem(THEME_KEY) || 'light') === 'light' ? 'dark' : 'light';
       this.applyThemeWithRipple(currentTheme);
       localStorage.setItem(THEME_KEY, currentTheme);
     },
