@@ -5521,6 +5521,322 @@ body.wb-theme-instant.wb-theme-instant .wb-tooltip {
     --wb-edit-selected: #393939;
 }
 
+.wb-sort-modal-overlay.wb-replace-overlay {
+    top: var(--wb-replace-top, 0px);
+    height: var(--wb-replace-height, 100vh);
+    height: var(--wb-replace-height, 100dvh);
+    padding: 12px;
+    box-sizing: border-box;
+}
+
+.wb-sort-modal.wb-pro-modal.wb-replace-dialog {
+    --wb-replace-inset: 20px;
+    width: min(560px, 100%);
+    max-width: 100%;
+    max-height: 100%;
+    border-radius: 16px;
+    line-height: 1.45;
+    color-scheme: light;
+}
+
+[data-theme='dark'] .wb-sort-modal.wb-replace-dialog { color-scheme: dark; }
+
+.wb-replace-dialog .wb-sort-header.wb-replace-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    flex-shrink: 0;
+    padding: 12px var(--wb-replace-inset) !important;
+    border-color: var(--wb-edit-line);
+    color: var(--wb-edit-ink);
+}
+
+.wb-replace-header h2,
+.wb-replace-header p {
+    color: inherit;
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.wb-replace-header h2 {
+    font-size: 1.15em;
+    line-height: 1.25;
+}
+
+.wb-replace-header p[data-scope] {
+    margin-top: 4px;
+    overflow: hidden;
+    color: var(--wb-edit-muted);
+    font-size: .85em;
+    font-weight: 400;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.wb-replace-dialog .wb-replace-header .wb-dialog-icon {
+    min-width: 42px;
+    min-height: 42px;
+    color: var(--wb-edit-secondary);
+}
+
+.wb-replace-dialog .wb-pro-body.wb-replace-body {
+    display: block;
+    padding: 14px var(--wb-replace-inset);
+    background: var(--wb-edit-surface);
+    overscroll-behavior: contain;
+    scroll-behavior: auto;
+}
+
+.wb-replace-dialog .wb-pro-form.wb-replace-form { gap: 16px; }
+
+.wb-replace-dialog .wb-replace-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.wb-replace-dialog .wb-replace-fields > label {
+    display: grid;
+    gap: 5px;
+    font-weight: 600;
+}
+
+.wb-replace-help {
+    margin: 0;
+    color: var(--wb-edit-muted);
+    font-size: .85em;
+    overflow-wrap: anywhere;
+}
+
+.wb-replace-dialog input.wb-replace-input {
+    appearance: none;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 42px;
+    margin: 0 !important;
+    padding: 7px 10px !important;
+    border: 1px solid var(--wb-edit-line) !important;
+    border-radius: 8px !important;
+    background: var(--wb-edit-panel) !important;
+    color: var(--wb-edit-ink) !important;
+    -webkit-text-fill-color: var(--wb-edit-ink) !important;
+    caret-color: var(--wb-edit-ink);
+    font: inherit;
+    font-size: max(16px, .95em);
+    font-weight: 400;
+    box-shadow: none !important;
+}
+
+.wb-replace-dialog input.wb-replace-input::placeholder {
+    color: var(--wb-edit-muted) !important;
+    -webkit-text-fill-color: var(--wb-edit-muted) !important;
+    opacity: 1;
+}
+
+.wb-replace-dialog input.wb-replace-input:focus {
+    outline: none !important;
+    border-color: var(--wb-edit-accent) !important;
+}
+
+.wb-replace-dialog input.wb-replace-input:focus-visible {
+    outline: 2px solid var(--wb-edit-accent) !important;
+    outline-offset: 1px;
+}
+
+.wb-replace-dialog .wb-replace-scope {
+    padding: 0;
+    border: 0;
+}
+
+.wb-replace-scope legend {
+    margin-bottom: 6px;
+    padding: 0;
+    font-weight: 600;
+}
+
+.wb-replace-scope-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.wb-replace-dialog .wb-replace-form .wb-replace-scope-options > label {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    min-height: 44px;
+    padding: 6px 8px;
+    border: 1px solid var(--wb-edit-line);
+    border-radius: 8px;
+    cursor: pointer;
+}
+
+.wb-replace-scope-options > label:has(input:checked) {
+    border-color: var(--wb-edit-accent) !important;
+    background: var(--wb-edit-panel);
+}
+
+.wb-replace-dialog .wb-replace-form :is(input[type="radio"], input[type="checkbox"]) {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+}
+
+.wb-replace-scope-options :is(strong, small) { display: block; }
+.wb-replace-scope-options strong { overflow-wrap: anywhere; }
+.wb-replace-scope-options small { color: var(--wb-edit-muted); }
+
+.wb-replace-picker {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    margin-top: 9px;
+}
+
+.wb-replace-picker-list {
+    max-height: min(250px, 28vh);
+    max-height: min(250px, calc(var(--wb-replace-height, 100dvh) * .28));
+    border-block: 1px solid var(--wb-edit-line);
+    overflow-y: auto;
+}
+
+.wb-replace-dialog .wb-replace-form .wb-replace-picker-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+    min-height: 44px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--wb-edit-line);
+    cursor: pointer;
+}
+
+.wb-replace-picker-row:last-child { border-bottom: 0 !important; }
+.wb-replace-picker-row:hover { background: var(--wb-edit-hover); }
+.wb-replace-picker-row:has(input:checked) { background: var(--wb-edit-selected); }
+.wb-replace-picker-row > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.wb-replace-picker-row > small {
+    max-width: 9ch;
+    overflow: hidden;
+    color: var(--wb-edit-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.wb-replace-picker-list > p {
+    margin: 0;
+    padding: 10px 8px;
+    color: var(--wb-edit-muted);
+    overflow-wrap: anywhere;
+}
+
+.wb-replace-pages {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px;
+    align-items: center;
+}
+
+.wb-replace-pages > :not(button) {
+    color: var(--wb-edit-muted);
+    font-size: .85em;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    overflow-wrap: anywhere;
+}
+
+.wb-replace-dialog .wb-replace-result {
+    padding-block-start: 8px;
+    border-top: 1px solid var(--wb-edit-line);
+    color: var(--wb-edit-secondary);
+    overflow-wrap: anywhere;
+}
+.wb-replace-dialog .wb-replace-result:empty { display: none; }
+
+.wb-replace-preview {
+    display: grid;
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-wrap: anywhere;
+}
+
+.wb-replace-preview > li + li {
+    border-top: 1px solid var(--wb-edit-line);
+    padding-top: 12px;
+}
+
+.wb-replace-preview > li > small {
+    margin-inline-start: 6px;
+    color: var(--wb-edit-muted);
+}
+
+.wb-replace-diff {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1px;
+    margin: 6px 0 0;
+    border: 1px solid var(--wb-edit-line);
+    border-radius: 8px;
+    background: var(--wb-edit-line);
+    overflow: hidden;
+}
+
+.wb-replace-diff > div {
+    min-width: 0;
+    padding: 8px 10px;
+    background: var(--wb-edit-panel);
+}
+.wb-replace-diff dt { color: var(--wb-edit-muted); font-size: .8em; }
+.wb-replace-diff dd { margin: 3px 0 0; white-space: pre-wrap; }
+.wb-replace-diff del { color: var(--wb-edit-secondary); }
+.wb-replace-diff ins {
+    color: var(--wb-edit-ink);
+    font-weight: 650;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+}
+
+.wb-replace-dialog .wb-replace-footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    padding: 10px var(--wb-replace-inset);
+    border-color: var(--wb-edit-line);
+}
+
+.wb-replace-dialog :is(.wb-replace-footer, .wb-replace-pages) button {
+    min-height: 42px;
+    margin: 0;
+    padding: 5px 7px;
+    border: 1px solid var(--wb-edit-line);
+    border-radius: 8px;
+    font-family: inherit;
+    font-size: .9em;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.wb-replace-dialog .wb-replace-footer [data-apply]:not(:disabled) { border-color: var(--wb-edit-accent); }
+.wb-replace-dialog button:disabled { opacity: .58; cursor: default; }
+
+@media (max-width: 520px) {
+    .wb-sort-modal.wb-pro-modal.wb-replace-dialog { --wb-replace-inset: 12px; }
+    .wb-replace-dialog .wb-replace-fields,
+    .wb-replace-diff { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 360px) {
+    .wb-replace-dialog .wb-replace-form .wb-replace-scope-options > label {
+        column-gap: 4px;
+        padding-inline: 6px;
+    }
+    .wb-replace-scope-options strong { font-size: max(14px, .78em); }
+}
+
 #enhanced-wb-panel-v6 .wb-header-bar {
     display: grid;
     grid-template-columns: minmax(0, 35rem) 40px;

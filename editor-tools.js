@@ -13,6 +13,7 @@ const POSITIONS = [
 ];
 const ROLES = [[0, '系统'], [1, '用户'], [2, '助手']];
 const ORDER_ACTIONS = new Set(['up', 'down', 'top', 'bottom']);
+const REPLACE_PAGE_SIZE = 24;
 const optionMarkup = options => options.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
 
 function orderSelection(entries, selected, direction) {
@@ -68,20 +69,20 @@ function literalReplacement(entries, selected, find, replacement) {
                 if (!example && examples.length < 5) {
                     const head = value.slice(Math.max(0, index - 25), index);
                     const tail = value.slice(index + match.length, index + match.length + 25);
-                    example = { label, before: head + match + tail, after: head + replacement + tail };
+                    example = { label, head, tail, match, replacement };
                 }
             }
             return replacement;
         }) : value;
         const patch = {
-            comment: replace(entry.comment, '名称'),
+            comment: replace(entry.comment, '条目标题'),
             content: replace(entry.content, '正文'),
             key: Array.isArray(entry.key) ? entry.key.map(key => replace(key, '主要关键词')) : entry.key,
             keysecondary: Array.isArray(entry.keysecondary) ? entry.keysecondary.map(key => replace(key, '次要关键词')) : entry.keysecondary,
         };
         if (previousCount === occurrences) return entry;
         changed++;
-        if (example) examples.push({ ...example, title: entry.comment || '未命名条目', count: occurrences - previousCount });
+        if (example) examples.push({ ...example, title: entry.comment || '未命名条目' });
         const result = { ...entry };
         for (const key of Object.keys(patch)) {
             if (Object.hasOwn(entry, key)) result[key] = patch[key];
@@ -118,31 +119,154 @@ function addTargetOptions(form, bookName) {
     update();
 }
 
+function setupReplacePicker(ui, picker, selected, updateSelection) {
+    const search = picker.querySelector('input[type="search"]');
+    const list = picker.querySelector('.wb-replace-picker-list');
+    const previous = picker.querySelector('[data-replace-page="-1"]');
+    const next = picker.querySelector('[data-replace-page="1"]');
+    const pageLabel = picker.querySelector('[data-replace-page-label]');
+    let source;
+    let items = [];
+    let page = 0;
+
+    const render = () => {
+        if (picker.hidden || !picker.isConnected) return;
+        if (source !== STATE.entries) {
+            source = STATE.entries;
+            items = source.map(entry => {
+                const uid = String(entry.uid);
+                const title = entry.comment || '未命名条目';
+                const keys = [entry.key, entry.keysecondary].filter(Array.isArray).flat();
+                return { uid, title, searchText: [title, `#${uid}`, ...keys].join('\n').toLowerCase() };
+            });
+        }
+        const query = search.value.trim().toLowerCase();
+        const matches = query ? items.filter(item => item.searchText.includes(query)) : items;
+        const pages = Math.max(1, Math.ceil(matches.length / REPLACE_PAGE_SIZE));
+        page = Math.min(page, pages - 1);
+        const rows = matches.slice(page * REPLACE_PAGE_SIZE, (page + 1) * REPLACE_PAGE_SIZE).map(({ uid, title }) => {
+            const row = document.createElement('label');
+            row.className = 'wb-replace-picker-row';
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.value = uid;
+            checkbox.checked = selected.has(uid);
+            const name = document.createElement('span');
+            name.textContent = title;
+            const id = document.createElement('small');
+            id.textContent = `#${uid}`;
+            row.append(checkbox, name, id);
+            return row;
+        });
+        if (!rows.length) {
+            const empty = document.createElement('p');
+            empty.textContent = query ? '没有匹配的条目。' : '这本世界书还没有条目。';
+            rows.push(empty);
+        }
+        list.replaceChildren(...rows);
+        list.scrollTop = 0;
+        pageLabel.textContent = `第 ${page + 1} / ${pages} 页`;
+        previous.disabled = page === 0;
+        next.disabled = page + 1 === pages;
+    };
+    list.onchange = event => {
+        const checkbox = event.target;
+        if (checkbox.checked) selected.add(checkbox.value);
+        else selected.delete(checkbox.value);
+        updateSelection();
+    };
+    previous.onclick = () => { page--; render(); };
+    next.onclick = () => { page++; render(); };
+    search.addEventListener('input', ui.debounce(() => { page = 0; render(); }, 100));
+    return render;
+}
+
+function renderReplaceExamples(list, examples) {
+    list.replaceChildren(...examples.map(example => {
+        const row = document.createElement('li');
+        const title = document.createElement('strong');
+        title.textContent = example.title;
+        const field = document.createElement('small');
+        field.textContent = `${example.label}示例`;
+        const diff = document.createElement('dl');
+        diff.className = 'wb-replace-diff';
+        for (const [label, tag, text] of [['替换前', 'del', example.match], ['替换后', 'ins', example.replacement]]) {
+            const pair = document.createElement('div');
+            const term = document.createElement('dt');
+            term.textContent = label;
+            const description = document.createElement('dd');
+            const change = document.createElement(tag);
+            change.textContent = text;
+            if (example.head || text || example.tail) description.append(example.head, change, example.tail);
+            else description.textContent = '（空）';
+            pair.append(term, description);
+            diff.append(pair);
+        }
+        row.append(title, field, diff);
+        return row;
+    }));
+}
+
+function fitReplaceViewport(overlay) {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const events = new AbortController();
+    const update = () => {
+        overlay.style.setProperty('--wb-replace-height', `${viewport.height}px`);
+        overlay.style.setProperty('--wb-replace-top', `${viewport.offsetTop}px`);
+    };
+    update();
+    const options = { passive: true, signal: events.signal };
+    viewport.addEventListener('resize', update, options);
+    viewport.addEventListener('scroll', update, options);
+    const remove = overlay.remove.bind(overlay);
+    overlay.remove = () => { events.abort(); remove(); };
+}
+
 export function openEntryTools(ui, mode, selectedIds, trigger) {
     const bookName = STATE.currentBookName;
     if (!bookName) return toastr.warning('请先选择一本世界书。');
-    if (mode !== 'replace' && !selectedIds.size) return toastr.warning('请先选中条目。');
-    const selected = new Set(selectedIds);
-    const heading = mode === 'replace' ? '查找和替换' : mode === 'transfer' ? '复制或移动条目' : '批量修改条目';
+    const replacing = mode === 'replace';
+    if (!replacing && !selectedIds.size) return toastr.warning('请先选中条目。');
+    const selected = replacing && selectedIds.size
+        ? new Set(STATE.entries.map(entry => String(entry.uid)).filter(uid => selectedIds.has(uid)))
+        : new Set(selectedIds);
+    const heading = replacing ? '查找和替换' : mode === 'transfer' ? '复制或移动条目' : '批量修改条目';
     const overlay = document.createElement('div');
-    overlay.className = 'wb-sort-modal-overlay';
+    overlay.className = replacing ? 'wb-sort-modal-overlay wb-replace-overlay' : 'wb-sort-modal-overlay';
     overlay.innerHTML = `
-        <section class="wb-sort-modal wb-pro-modal" role="dialog" aria-modal="true" aria-labelledby="wb-entry-tools-heading">
-            <div class="wb-sort-header"><strong id="wb-entry-tools-heading"></strong><button class="wb-btn-rect" type="button" data-close>关闭</button></div>
-            <div class="wb-sort-body wb-pro-body">
-                <form class="wb-pro-form" id="wb-entry-tools-form">
-                    <div class="wb-pro-status" data-scope></div>
-                    ${mode === 'replace' ? `
-                        <div class="wb-pro-fields">
-                            <label>查找<input class="wb-input-dark" name="find" required></label>
-                            <label>替换为<input class="wb-input-dark" name="replace" placeholder="留空会删除匹配文字"></label>
+        <section class="wb-sort-modal wb-pro-modal ${replacing ? 'wb-replace-dialog' : ''}" role="dialog" aria-modal="true" aria-labelledby="wb-entry-tools-heading">
+            ${replacing ? `
+                <div class="wb-sort-header wb-replace-header">
+                    <div><h2 id="wb-entry-tools-heading"></h2><p data-scope></p></div>
+                    <button class="wb-dialog-icon" type="button" data-close aria-label="关闭"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+                </div>
+            ` : '<div class="wb-sort-header"><strong id="wb-entry-tools-heading"></strong><button class="wb-btn-rect" type="button" data-close>关闭</button></div>'}
+            <div class="wb-sort-body wb-pro-body ${replacing ? 'wb-replace-body' : ''}">
+                <form class="wb-pro-form ${replacing ? 'wb-replace-form' : ''}" id="wb-entry-tools-form">
+                    ${replacing ? `
+                        <div class="wb-pro-fields wb-replace-fields">
+                            <label><span>查找</span><input type="text" class="wb-replace-input" name="find" placeholder="输入要找的文字" aria-describedby="wb-replace-help" required></label>
+                            <label><span>替换为</span><input type="text" class="wb-replace-input" name="replace" placeholder="留空会删除匹配的文字"></label>
                         </div>
-                        <label>范围<select class="wb-input-dark" name="scope">
-                            <option value="selected" ${selected.size ? '' : 'disabled'}>已选 ${selected.size} 条</option>
-                            <option value="book" ${selected.size ? '' : 'selected'}>整本当前世界书</option>
-                        </select></label>
-                        <ul class="wb-pro-status" data-preview hidden></ul>
-                    ` : mode === 'transfer' ? `
+                        <p id="wb-replace-help" class="wb-replace-help">会替换条目标题、正文和关键词里匹配的文字。</p>
+                        <fieldset class="wb-replace-scope">
+                            <legend>替换范围</legend>
+                            <div class="wb-replace-scope-options">
+                                <label><input type="radio" name="scope" value="book" ${selected.size ? '' : 'checked'}><span><strong>整本世界书</strong><small>${STATE.entries.length} 条</small></span></label>
+                                <label><input type="radio" name="scope" value="selected" ${selected.size ? 'checked' : ''}><span><strong>指定条目</strong><small data-replace-selected aria-live="polite">已选 ${selected.size} 条</small></span></label>
+                            </div>
+                            <section class="wb-replace-picker" aria-label="选择条目" ${selected.size ? '' : 'hidden'}>
+                                <input type="search" class="wb-replace-input" aria-label="搜索条目标题或关键词" placeholder="搜索条目标题或关键词">
+                                <div class="wb-replace-picker-list" role="group" aria-label="可选条目"></div>
+                                <div class="wb-replace-pages" role="group" aria-label="条目分页">
+                                    <button class="wb-btn-rect" type="button" data-replace-page="-1">上一页</button>
+                                    <span data-replace-page-label aria-live="polite"></span>
+                                    <button class="wb-btn-rect" type="button" data-replace-page="1">下一页</button>
+                                </div>
+                            </section>
+                        </fieldset>
+                    ` : `<div class="wb-pro-status" data-scope></div>` + (mode === 'transfer' ? `
                         <div class="wb-pro-actions">
                             <label><input type="radio" name="transfer" value="copy" checked>复制</label>
                             <label><input type="radio" name="transfer" value="move">移动</label>
@@ -159,12 +283,13 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
                             <label data-outlet hidden>出口名称<input class="wb-input-dark" name="outlet"></label>
                         </div>
                         <div class="wb-pro-status" data-order-info hidden>在同一插入位置内调整，保留未选条目的相对顺序。</div>
-                    `}
-                    <output class="wb-pro-status" data-result aria-live="polite"></output>
+                    `)}
+                    <output class="wb-pro-status ${replacing ? 'wb-replace-result' : ''}" data-result aria-live="polite"></output>
+                    ${replacing ? '<ul class="wb-replace-preview" data-preview aria-label="替换示例" hidden></ul>' : ''}
                 </form>
             </div>
-            <div class="wb-sort-footer wb-pro-actions">
-                ${mode === 'replace' ? '<button class="wb-btn-rect" type="button" data-preview-toggle>预览替换</button>' : ''}
+            <div class="wb-sort-footer wb-pro-actions ${replacing ? 'wb-replace-footer' : ''}">
+                ${replacing ? '<button class="wb-btn-rect" type="button" data-preview-toggle>预览替换</button>' : ''}
                 <button class="wb-btn-rect" type="submit" form="wb-entry-tools-form" data-apply>保存修改</button>
             </div>
         </section>
@@ -176,11 +301,15 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
     const apply = box.querySelector('[data-apply]');
     const close = box.querySelector('[data-close]');
     const previewToggle = box.querySelector('[data-preview-toggle]');
+    const useSelected = () => controls.namedItem('scope').value === 'selected';
+    const canPreview = () => controls.namedItem('find').value && (useSelected() ? selected.size > 0 : STATE.entries.length > 0);
     let preview;
     let retryEntries;
     let busy = false;
-    box.querySelector('strong').textContent = heading;
-    box.querySelector('[data-scope]').textContent = mode === 'replace' ? `${bookName} · 名称、主／次关键词、正文` : `${bookName} · 已选 ${selected.size} 条`;
+    box.querySelector('#wb-entry-tools-heading').textContent = heading;
+    const scopeSummary = box.querySelector('[data-scope]');
+    scopeSummary.textContent = replacing ? bookName : `${bookName} · 已选 ${selected.size} 条`;
+    if (replacing) scopeSummary.title = bookName;
     const dismiss = () => {
         if (busy) return;
         overlay.remove();
@@ -195,34 +324,55 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
         dismiss();
     });
 
-    if (mode === 'replace') {
+    if (replacing) {
+        fitReplaceViewport(overlay);
         apply.textContent = '应用替换';
         apply.disabled = true;
         const previewList = box.querySelector('[data-preview]');
-        form.oninput = () => {
+        const picker = box.querySelector('.wb-replace-picker');
+        const selectedCount = box.querySelector('[data-replace-selected]');
+        const invalidatePreview = () => {
             if (busy || retryEntries) return;
             preview = undefined;
             previewList.hidden = true;
             result.textContent = '';
             apply.disabled = true;
+            previewToggle.disabled = !canPreview();
         };
+        const renderPicker = setupReplacePicker(ui, picker, selected, () => {
+            selectedCount.textContent = `已选 ${selected.size} 条`;
+            invalidatePreview();
+        });
+        if (!picker.hidden) renderPicker();
+        invalidatePreview();
+        form.oninput = e => {
+            if (e.target.name === 'find' || e.target.name === 'replace') invalidatePreview();
+        };
+        form.onchange = e => {
+            if (e.target.name !== 'scope') return;
+            picker.hidden = !useSelected();
+            if (!picker.hidden) renderPicker();
+            invalidatePreview();
+        };
+        form.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' || e.isComposing || !e.target.matches('.wb-replace-input')) return;
+            e.preventDefault();
+            if (e.target.name) previewToggle.click();
+        });
         previewToggle.onclick = () => {
             if (STATE.currentBookName !== bookName) {
                 result.textContent = '当前世界书已切换，请重新打开工具。';
                 return;
             }
-            const find = controls.namedItem('find').value;
-            if (!find) return controls.namedItem('find').reportValidity();
-            const scope = controls.namedItem('scope').value === 'selected' ? selected : null;
-            preview = literalReplacement(STATE.entries, scope, find, controls.namedItem('replace').value);
-            previewList.replaceChildren(...preview.examples.map(example => {
-                const row = document.createElement('li');
-                row.textContent = `${example.title} · ${example.label} · ${example.count} 处\n${example.before} → ${example.after || '（空）'}`;
-                return row;
-            }));
+            if (!canPreview()) return;
+            const scope = useSelected() ? selected : null;
+            preview = literalReplacement(STATE.entries, scope, controls.namedItem('find').value, controls.namedItem('replace').value);
+            renderReplaceExamples(previewList, preview.examples);
             previewList.hidden = !preview.changed;
             result.textContent = preview.changed ? `预计修改 ${preview.changed} 条、${preview.occurrences} 处。` : '没有找到需要改动的文字。';
             apply.disabled = !preview.changed;
+            previewToggle.focus({ preventScroll: true });
+            result.scrollIntoView({ block: 'start' });
         };
     } else if (mode === 'transfer') {
         addTargetOptions(form, bookName);
@@ -336,9 +486,9 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
             busy = false;
             close.disabled = false;
             form.inert = Boolean(retryEntries);
-            apply.disabled = mode === 'replace' && !preview && !retryEntries;
+            apply.disabled = replacing && !preview?.changed && !retryEntries;
             if (retryEntries) apply.textContent = '重试保存';
-            if (previewToggle) previewToggle.disabled = Boolean(retryEntries);
+            if (previewToggle) previewToggle.disabled = Boolean(retryEntries) || !canPreview();
             box.removeAttribute('aria-busy');
             if (completed) {
                 ui.syncEntrySelection();
@@ -346,7 +496,7 @@ export function openEntryTools(ui, mode, selectedIds, trigger) {
             }
         }
     };
-    (form.querySelector('input:not([type=radio]), select') ?? close).focus();
+    (replacing ? close : form.querySelector('input:not([type=radio]), select') ?? close).focus({ preventScroll: replacing });
 }
 
 export function openEntryEditor(entry, trigger) {
