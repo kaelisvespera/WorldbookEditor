@@ -34,6 +34,8 @@ let editVersion = 0;
 let pendingEdit;
 let pendingEditTimer;
 let pendingEditSave;
+let entryBatchUndo;
+let activeTransfer;
 
 function estimateTokens(text) {
     const hit = estimateCache.get(text);
@@ -112,6 +114,13 @@ function syncBookSelector() {
     selector.value = STATE.currentBookName || '';
     const label = document.querySelector('#wb-trigger-wb-book-selector span');
     if (label) label.textContent = selector.selectedOptions[0]?.text || '请选择...';
+}
+
+function redrawChangedEntries() {
+    const search = document.getElementById('wb-search-entry');
+    UI.renderList(search?.value || '', { keepScroll: true });
+    UI.updateHeaderInfo();
+    Actions.hydrateTokenCounts();
 }
 
 export const Actions = {
@@ -237,6 +246,7 @@ export const Actions = {
 
     async switchView(viewName) {
         try {
+            if (activeTransfer) await activeTransfer.catch(() => {});
             await this.flushPendingSave();
         } catch (error) {
             toastr.error(`保存世界书失败。${error.message}`);
@@ -282,6 +292,7 @@ export const Actions = {
         this.clearPendingTokenCounts();
 
         try {
+            if (activeTransfer) await activeTransfer.catch(() => {});
             await this.flushPendingSave();
             if (bookLoad !== request) return;
             const version = editVersion;
@@ -294,6 +305,7 @@ export const Actions = {
 
             STATE.currentBookName = name;
             STATE.entries = this.sortEntries(loadedEntries);
+            entryBatchUndo = undefined;
 
             UI.updateHeaderInfo();
             UI.renderList();
@@ -318,7 +330,7 @@ export const Actions = {
         const entry = STATE.entries.find(e => e.uid === uid);
         if (!entry) return;
 
-        const { content, comment, disable, constant, excludeRecursion } = entry;
+        const { content, comment, disable, constant, vectorized, excludeRecursion, key, keysecondary } = entry;
         const hadKeys = entry.key?.length > 0;
         updater(entry);
         const contentChanged = entry.content !== content;
@@ -330,12 +342,14 @@ export const Actions = {
                 editedTokenEntries.clear();
             }, 300);
         }
-        if (contentChanged || entry.disable !== disable || entry.constant !== constant ||
+        if (contentChanged || entry.disable !== disable || entry.constant !== constant || entry.vectorized !== vectorized ||
             entry.excludeRecursion !== excludeRecursion || (entry.key?.length > 0) !== hadKeys) {
             UI.updateCardStatus(uid);
             UI.scheduleStatsRefresh();
         }
-        if (contentChanged || entry.comment !== comment) UI.invalidateSearchTextCache(entry);
+        if (contentChanged || entry.comment !== comment || entry.key !== key || entry.keysecondary !== keysecondary) {
+            UI.invalidateSearchTextCache(entry);
+        }
 
         this.queueEntrySave();
         clearTimeout(pendingEditTimer);
@@ -347,7 +361,64 @@ export const Actions = {
     queueEntrySave() {
         if (!STATE.currentBookName) return;
         editVersion++;
+        entryBatchUndo = undefined;
+        UI.syncEntryUndo?.();
         pendingEdit = { name: STATE.currentBookName, entries: STATE.entries };
+    },
+
+    async applyEntryBatch(bookName, next) {
+        if (bookName !== STATE.currentBookName || bookLoad || activeTransfer) {
+            throw new Error('当前世界书发生变化，请重新选择条目');
+        }
+        const previous = STATE.entries;
+        const entries = typeof next === 'function' ? next(previous) : next;
+        if (entries === previous) return false;
+        STATE.entries = this.sortEntries(entries);
+        this.queueEntrySave();
+        entryBatchUndo = { bookName, entries: previous };
+        redrawChangedEntries();
+        await this.flushPendingSave();
+        return true;
+    },
+
+    canUndoEntryBatch(bookName) {
+        return !activeTransfer && !bookLoad && entryBatchUndo?.bookName === bookName;
+    },
+
+    async undoEntryBatch(bookName) {
+        if (!this.canUndoEntryBatch(bookName) || STATE.currentBookName !== bookName) {
+            throw new Error('当前没有可撤销的批量修改');
+        }
+        STATE.entries = entryBatchUndo.entries;
+        this.queueEntrySave();
+        redrawChangedEntries();
+        await this.flushPendingSave();
+    },
+
+    async transferEntries(bookName, uids, targetName, move) {
+        if (bookName !== STATE.currentBookName || bookLoad || activeTransfer) {
+            throw new Error('当前世界书发生变化，请重新选择条目');
+        }
+        const task = (async () => {
+            await this.flushPendingSave();
+            if (bookName !== STATE.currentBookName) throw new Error('源世界书已切换');
+            const result = await API.transferBookEntries(bookName, uids, targetName, move);
+            if (result.entries && bookName === STATE.currentBookName) {
+                const previous = STATE.entries;
+                STATE.entries = this.sortEntries(result.entries);
+                editVersion++;
+                entryBatchUndo = targetName === bookName ? { bookName, entries: previous } : undefined;
+                redrawChangedEntries();
+            }
+            return result.count;
+        })();
+        activeTransfer = task;
+        try {
+            return await task;
+        } finally {
+            activeTransfer = undefined;
+            UI.syncEntryUndo?.();
+        }
     },
     
     async addNewEntry() {
@@ -631,6 +702,7 @@ export const Actions = {
     clearDeletedBook(name) {
         if (bookLoad?.name === name) bookLoad = undefined;
         if (pendingEdit?.name === name) pendingEdit = undefined;
+        if (entryBatchUndo?.bookName === name) entryBatchUndo = undefined;
         if (STATE.currentBookName !== name) return;
         this.clearPendingTokenCounts();
         STATE.currentBookName = null;

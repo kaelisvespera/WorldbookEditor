@@ -8,13 +8,13 @@ import { world_info, world_names, selected_world_info } from '../../../world-inf
 import { CONFIG, STATE } from './state.js';
 import { logger } from './logger.js';
 
-const pendingBookSaves = new Map();
 const ownWorldInfoWrites = new WeakSet();
-let bookNameChanges = Promise.resolve();
+const incompleteMoves = new Map();
+let bookChanges = Promise.resolve();
 
-function queueBookNameChange(change) {
-    const pending = bookNameChanges.then(change);
-    bookNameChanges = pending.catch(() => {});
+function queueBookChange(change) {
+    const pending = bookChanges.then(change);
+    bookChanges = pending.catch(() => {});
     return pending;
 }
 
@@ -41,6 +41,53 @@ async function saveDocument(name, data) {
     await getContext().saveWorldInfo(name, data, true);
 }
 
+async function readDocument(name) {
+    const data = await getContext().loadWorldInfo(name);
+    if (!data) throw new Error(`读取世界书失败：${name}`);
+    return data;
+}
+
+async function deleteDocument(name, options) {
+    if (!await API.worldbookExists(name)) return false;
+    const context = getContext();
+    if (typeof hostWorldInfo.deleteWorldInfo === 'function') {
+        try {
+            const deleted = await hostWorldInfo.deleteWorldInfo(name, options);
+            if (!deleted && world_names.includes(name)) throw new Error(`删除世界书失败：${name}`);
+        } catch (error) {
+            // TT 的列表刷新可能在文档已删除后抛错。重新确认后再处理相关绑定。
+            await context.updateWorldInfoList();
+            if (world_names.includes(name)) throw error;
+        }
+    } else {
+        const response = await fetch('/api/worldinfo/delete', {
+            method: 'POST',
+            headers: context.getRequestHeaders(),
+            body: JSON.stringify({ name }),
+        });
+        await context.updateWorldInfoList();
+        if (!response.ok && world_names.includes(name)) throw new Error(`删除世界书失败 (HTTP ${response.status})`);
+    }
+    if (world_names.includes(name)) throw new Error(`世界书仍在宿主列表中：${name}`);
+    for (const [key, move] of incompleteMoves) {
+        if (move.sourceName === name || move.targetName === name) incompleteMoves.delete(key);
+    }
+    invalidateBoundBooksCache();
+    return true;
+}
+
+async function saveTransferDocument(name, data, previous) {
+    try {
+        await saveDocument(name, data);
+    } catch (error) {
+        // TT 暂存立即保存失败的文档。恢复原快照，避免之后自动提交这次部分操作。
+        if (globalThis.__TAURITAVERN__) {
+            await saveDocument(name, previous).catch(restoreError => logger.warn('清理未完成的移动保存失败', restoreError));
+        }
+        throw error;
+    }
+}
+
 async function postJson(path, body, errorMessage) {
     const response = await fetch(path, {
         method: 'POST',
@@ -58,7 +105,7 @@ export async function normalizeBookName(name) {
     return result.name;
 }
 
-async function mergePrimaryWorld(characters, name) {
+export async function mergePrimaryWorld(characters, name, { allowPartial = false } = {}) {
     const avatars = characters.map(character => character.avatar);
     const result = await postJson('/api/characters/merge-attributes', {
         avatars,
@@ -78,10 +125,11 @@ async function mergePrimaryWorld(characters, name) {
         if (field) field.value = name;
         hostWorldInfo.setWorldInfoButtonClass?.(context.characterId);
     }
-    if (avatars.some(avatar => !updated.has(avatar))) {
-        invalidateBoundBooksCache();
+    if (updated.size) invalidateBoundBooksCache();
+    if (!allowPartial && avatars.some(avatar => !updated.has(avatar))) {
         throw new Error('部分角色的主要世界书绑定写入失败');
     }
+    return updated;
 }
 
 export function setGlobalBindings(names) {
@@ -405,8 +453,7 @@ export const API = {
 
     async loadBook(name) {
         if (!await this.worldbookExists(name)) throw new Error(`世界书不存在：${name}`);
-        const data = await getContext().loadWorldInfo(name);
-        if (!data) throw new Error(`Worldbook ${name} not found`);
+        const data = await readDocument(name);
 
         const safeEntries = data.entries ? structuredClone(data.entries) : {};
         const entries = Object.values(safeEntries);
@@ -420,19 +467,75 @@ export const API = {
         }
 
         const snapshot = structuredClone(entriesArray);
-        const previous = pendingBookSaves.get(name) ?? Promise.resolve();
-        const pending = previous.catch(() => {}).then(async () => {
+        return queueBookChange(async () => {
             if (!await this.worldbookExists(name)) throw new Error(`世界书不存在：${name}`);
-            const oldData = await getContext().loadWorldInfo(name);
+            const oldData = await readDocument(name);
             const newEntries = Object.fromEntries(snapshot.map(entry => [entry.uid, {
                 ...oldData?.entries?.[entry.uid], ...entry,
             }]));
             await saveDocument(name, { ...oldData, entries: newEntries });
-        }).finally(() => {
-            if (pendingBookSaves.get(name) === pending) pendingBookSaves.delete(name);
         });
-        pendingBookSaves.set(name, pending);
-        await pending;
+    },
+
+    transferBookEntries(sourceName, uids, targetName, move = false) {
+        if (move && sourceName === targetName) throw new Error('移动条目需要选择另一本世界书');
+        const selected = new Set(Array.from(uids, String));
+        return queueBookChange(async () => {
+            if (!await this.worldbookExists(sourceName) || !await this.worldbookExists(targetName)) {
+                throw new Error('源世界书或目标世界书已不存在');
+            }
+            const source = await readDocument(sourceName);
+            const entries = Object.values(source.entries || {});
+            const originals = entries.filter(entry => selected.has(String(entry.uid)));
+            if (!originals.length || originals.length !== selected.size) throw new Error('选中的条目已变更，请重新选择');
+            const target = sourceName === targetName ? source : await readDocument(targetName);
+            const moveKey = move ? JSON.stringify([sourceName, targetName, [...selected].sort()]) : null;
+            const previousMove = moveKey && incompleteMoves.get(moveKey);
+            if (previousMove) {
+                const copiesIntact = previousMove.copies.every(([uid, value]) => JSON.stringify(target.entries?.[uid]) === value);
+                if (previousMove.source !== JSON.stringify(originals) || !copiesIntact) {
+                    throw new Error('上次移动已写入目标，书中条目随后发生变化。请核对源条目及副本');
+                }
+            } else {
+                const targetEntries = { ...target.entries };
+                const used = new Set(Object.values(targetEntries).map(entry => String(entry.uid)));
+                let uid = 0;
+                let lastDisplayIndex = Object.values(targetEntries).reduce((index, entry) =>
+                    Math.max(index, Number.isFinite(entry.displayIndex) ? entry.displayIndex : -1), -1);
+                const copies = originals.map(original => {
+                    while (used.has(String(uid)) || Object.hasOwn(targetEntries, uid)) uid++;
+                    const copy = {
+                        ...structuredClone(original),
+                        uid: uid++,
+                        displayIndex: ++lastDisplayIndex,
+                    };
+                    if (sourceName === targetName) copy.comment = `${original.comment || '未命名'}（副本）`;
+                    targetEntries[copy.uid] = copy;
+                    return copy;
+                });
+                await saveTransferDocument(targetName, { ...target, entries: targetEntries }, target);
+                if (!move) {
+                    return {
+                        count: copies.length,
+                        entries: sourceName === targetName ? structuredClone(Object.values(targetEntries)) : null,
+                    };
+                }
+                incompleteMoves.set(moveKey, {
+                    sourceName,
+                    targetName,
+                    source: JSON.stringify(originals),
+                    copies: copies.map(copy => [copy.uid, JSON.stringify(copy)]),
+                });
+            }
+            const remaining = Object.entries(source.entries || {}).filter(([, entry]) => !selected.has(String(entry.uid)));
+            try {
+                await saveTransferDocument(sourceName, { ...source, entries: Object.fromEntries(remaining) }, source);
+            } catch (error) {
+                throw new Error(`已复制到「${targetName}」，源书删除未完成。重新执行同一移动可重试删除。${error.message}`, { cause: error });
+            }
+            incompleteMoves.delete(moveKey);
+            return { count: originals.length, entries: structuredClone(remaining.map(([, entry]) => entry)) };
+        });
     },
 
     async getAllBoundBookNames(forceRefresh = false) {
@@ -557,7 +660,7 @@ export const API = {
     },
 
     async createWorldbook(name) {
-        return queueBookNameChange(async () => {
+        return queueBookChange(async () => {
             const canonical = await normalizeBookName(name);
             const context = getContext();
             await context.updateWorldInfoList();
@@ -569,35 +672,87 @@ export const API = {
     },
 
     async deleteWorldbook(name, options) {
-        await pendingBookSaves.get(name);
-        if (!await this.worldbookExists(name)) return;
-        if (typeof hostWorldInfo.deleteWorldInfo === 'function') {
-            const deleted = await hostWorldInfo.deleteWorldInfo(name, options);
-            if (!deleted && await this.worldbookExists(name)) throw new Error(`删除世界书失败：${name}`);
-        } else {
-            const response = await fetch('/api/worldinfo/delete', {
-                method: 'POST',
-                headers: getContext().getRequestHeaders(),
-                body: JSON.stringify({ name }),
-            });
-            await getContext().updateWorldInfoList();
-            if (!response.ok && world_names.includes(name)) {
-                throw new Error(`删除世界书失败 (HTTP ${response.status})`);
+        return queueBookChange(() => deleteDocument(name, options));
+    },
+
+    async deleteBooks(names) {
+        return queueBookChange(async () => {
+            const deleted = [];
+            const failed = [];
+            const cleanupErrors = [];
+            for (const name of new Set(names)) {
+                try {
+                    if (await deleteDocument(name, { saveLinkedCharacter: false })) deleted.push(name);
+                    else failed.push({ name, error: '宿主列表中已无此书' });
+                } catch (error) {
+                    failed.push({ name, error: error.message });
+                }
             }
-        }
-        invalidateBoundBooksCache();
+            if (!deleted.length) return { deleted, failed, cleanupErrors };
+            const removed = new Set(deleted);
+            const context = getContext();
+            const linked = (context.characters || []).filter(card => card?.avatar && removed.has(card.data?.extensions?.world));
+            if (linked.length) {
+                try {
+                    const updated = await mergePrimaryWorld(linked, '', { allowPartial: true });
+                    for (const card of linked) {
+                        if (!updated.has(card.avatar)) cleanupErrors.push(`角色「${card.name || card.avatar}」的主要绑定未清理`);
+                    }
+                } catch (error) {
+                    cleanupErrors.push(error.message);
+                }
+            }
+
+            const aux = world_info.charLore || [];
+            const global = selected_world_info.filter(name => !removed.has(name));
+            const globalChanged = global.length !== selected_world_info.length;
+            if (globalChanged) setGlobalBindings(global);
+            let auxChanged = false;
+            for (const entry of aux) {
+                if (!entry.extraBooks?.some(name => removed.has(name))) continue;
+                entry.extraBooks = entry.extraBooks.filter(name => !removed.has(name));
+                auxChanged = true;
+            }
+            if (auxChanged) world_info.charLore = aux.filter(entry => entry.extraBooks?.length);
+            let settingsChanged = globalChanged || auxChanged;
+            const powerUser = context.powerUserSettings;
+            if (removed.has(powerUser?.persona_description_lorebook)) {
+                powerUser.persona_description_lorebook = '';
+                settingsChanged = true;
+            }
+            for (const persona of Object.values(powerUser?.persona_descriptions || {})) {
+                if (!removed.has(persona?.lorebook)) continue;
+                persona.lorebook = '';
+                settingsChanged = true;
+            }
+            if (settingsChanged) {
+                try {
+                    await persistSettings();
+                } catch (error) {
+                    cleanupErrors.push(error.message);
+                }
+            }
+            const chatBook = getContext().chatMetadata?.world_info;
+            if (removed.has(chatBook)) {
+                try {
+                    await setCharBindings('chat', chatBook, false);
+                } catch (error) {
+                    cleanupErrors.push(error.message);
+                }
+            }
+            invalidateBoundBooksCache();
+            return { deleted, failed, cleanupErrors };
+        });
     },
 
     async renameWorldbook(oldName, newName) {
-        return queueBookNameChange(async () => {
+        return queueBookChange(async () => {
             const context = getContext();
             const canonical = await normalizeBookName(newName);
             await context.updateWorldInfoList();
             if (!world_names.includes(oldName)) throw new Error(`世界书不存在：${oldName}`);
             assertBookNameAvailable(canonical);
-            await pendingBookSaves.get(oldName);
-            const data = await context.loadWorldInfo(oldName);
-            if (!data) throw new Error(`读取世界书失败：${oldName}`);
+            const data = await readDocument(oldName);
             await saveDocument(canonical, data);
             try {
                 await context.updateWorldInfoList();
@@ -630,7 +785,7 @@ export const API = {
                     context.extensionSettings[CONFIG.settingsKey] = metadata;
                 }
                 await persistSettings();
-                await this.deleteWorldbook(oldName, { saveLinkedCharacter: false });
+                await deleteDocument(oldName, { saveLinkedCharacter: false });
                 if (Object.hasOwn(metadata, oldName)) {
                     delete metadata[oldName];
                     await this.saveMetadata(metadata);

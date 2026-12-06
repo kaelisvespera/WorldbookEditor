@@ -5,6 +5,9 @@ import { CONFIG, RELEASE_NOTES, STATE, THEME_KEY, WI_POSITION_MAP, WI_POSITION_M
 import { API } from './api.js';
 import { Actions } from './actions.js';
 import { logger } from './logger.js';
+import { openEntryEditor, openEntryTools } from './editor-tools.js';
+import { openRoleTools } from './role-tools.js';
+import { openLibraryTools } from './library-tools.js';
 
 export const UI = {
     // 防抖辅助函数
@@ -104,6 +107,7 @@ export const UI = {
                                 <div class="wb-menu-item" data-action="export"><i class="fa-solid fa-file-export"></i> 导出世界书</div>
                                 <div class="wb-menu-item" data-action="create"><i class="fa-solid fa-plus"></i> 新建世界书</div>
                                 <div class="wb-menu-item" data-action="rename"><i class="fa-solid fa-pen"></i> 重命名世界书</div>
+                                <div class="wb-menu-item" data-action="replace"><i class="fa-solid fa-magnifying-glass"></i> 查找和替换</div>
                                 <div class="wb-menu-item danger" data-action="delete"><i class="fa-solid fa-trash"></i> 删除世界书</div>
                                 <div class="wb-menu-item" data-action="release-notes"><i class="fa-solid fa-circle-info"></i> 版本更新说明</div>
                             </div>
@@ -125,12 +129,23 @@ export const UI = {
                         <button class="wb-btn-circle interactable" id="btn-group-sort" title="分组排序管理"><i class="fa-solid fa-arrow-down-9-1"></i></button>
                         <button class="wb-btn-circle" id="btn-sort-priority" title="列表按优先级重排"><i class="fa-solid fa-filter"></i></button>
                         <button class="wb-btn-circle" id="btn-add-entry" title="新建条目"><i class="fa-solid fa-plus"></i></button>
+                        <button class="wb-btn-circle" id="wb-toggle-entry-selection" type="button" title="多选条目" aria-label="多选条目" aria-pressed="false"><i class="fa-solid fa-list-check"></i></button>
+                    </div>
+                    <div class="wb-entry-selection" id="wb-entry-selection" hidden>
+                        <output aria-live="polite" id="wb-entry-selection-count">已选 0 条</output>
+                        <button class="wb-btn-rect" type="button" data-entry-tool="all">全选筛选结果</button>
+                        <button class="wb-btn-rect" type="button" data-entry-tool="clear">清空选择</button>
+                        <button class="wb-btn-rect" type="button" data-entry-tool="change">批量修改</button>
+                        <button class="wb-btn-rect" type="button" data-entry-tool="transfer">复制／移动</button>
+                        <button class="wb-btn-rect" type="button" data-entry-tool="replace">查找和替换</button>
+                        <button class="wb-btn-rect" type="button" data-entry-tool="undo">撤销批量修改</button>
                     </div>
                     <div class="wb-list" id="wb-entry-list"></div>
                 </div>
 
                 <!-- 视图 2: 绑定管理 -->
                 <div id="wb-view-binding" class="wb-view-section wb-hidden">
+                    <div class="wb-tool-bar"><button class="wb-btn-rect" type="button" id="wb-pro-roles">多角色绑定</button></div>
                     <div class="wb-bind-grid">
                         <div class="wb-bind-card"><div class="wb-bind-title"><span><i class="fa-solid fa-globe"></i> 全局世界书</span></div><div class="wb-scroll-list" id="wb-bind-global-list"></div></div>
                         <div class="wb-bind-card"><div class="wb-bind-title"><span><i class="fa-solid fa-user-tag"></i> 角色世界书</span></div><div class="wb-bind-label"> 主要世界书</div><div id="wb-bind-char-primary" style="position:relative"></div><div class="wb-bind-label">附加世界书</div><div class="wb-scroll-list" id="wb-bind-char-list"></div></div>
@@ -144,6 +159,7 @@ export const UI = {
                     <div class="wb-manage-container">
                         <div class="wb-tool-bar" style="flex-wrap: nowrap; gap: 10px; align-items: center; justify-content: flex-start;">
                             <input class="wb-input-dark" id="wb-manage-search" style="flex:1; min-width:100px; border-radius:15px;padding-left:15px" placeholder="🔍 搜索世界书...">
+                            <button class="wb-btn-rect" type="button" id="wb-pro-library">整理书库</button>
                             <div class="wb-manage-tabs" id="wb-manage-mode-tabs">
                                 <div class="wb-m-tab-glider"></div>
                                 <div class="wb-m-tab ${STATE.manageTab === 'worldbook' ? 'active' : ''}" data-tab="worldbook">世界书</div>
@@ -180,6 +196,7 @@ export const UI = {
         // ESC 快捷键：优先关闭子弹窗，如果没有子弹窗则关闭主面板
         const escHandler = (e) => {
             if (e.key === 'Escape') {
+                if (document.querySelector('.wb-pro-modal[aria-busy="true"]')) return;
                 // 检查是否有子弹窗（模态框、弹窗、下拉菜单等）
                 const subOverlays = document.querySelectorAll('.wb-modal-overlay:not(.wb-main-panel-overlay), .wb-sort-modal-overlay, #wb-content-popup-overlay, #wb-active-dropdown, #wb-gr-tag-menu-overlay');
                 const openDropdowns = document.querySelectorAll('.wb-menu-dropdown.show, .wb-gr-dropdown.show');
@@ -204,6 +221,40 @@ export const UI = {
         $('#btn-group-sort').onclick = () => this.openSortingModal();
         $('#btn-sort-priority').onclick = () => Actions.sortByPriority();
         $('#btn-wb-menu-theme').onclick = () => Actions.switchTheme();
+        $('#wb-pro-roles').onclick = () => openRoleTools(this);
+        $('#wb-pro-library').onclick = () => openLibraryTools(this);
+        this._entrySelection = { book: STATE.currentBookName, active: false, uids: new Set() };
+        $('#wb-toggle-entry-selection').onclick = () => {
+            const selection = this._entrySelection;
+            selection.active = !selection.active;
+            if (!selection.active) selection.uids.clear();
+            this.syncEntrySelection();
+        };
+        $('#wb-entry-selection').onclick = async e => {
+            const button = e.target.closest('[data-entry-tool]');
+            if (!button) return;
+            const mode = button.dataset.entryTool;
+            const selection = this._entrySelection;
+            if (mode === 'all') {
+                this.renderList($('#wb-search-entry').value, { keepScroll: true });
+                const indices = this._virtual.indices;
+                selection.uids = new Set((indices ? indices.map(i => STATE.entries[i]) : STATE.entries).map(entry => String(entry.uid)));
+            } else if (mode === 'clear') {
+                selection.uids.clear();
+            } else if (mode === 'undo') {
+                button.disabled = true;
+                try {
+                    if (await Actions.undoEntryBatch(STATE.currentBookName) !== false) toastr.success('已撤销上次批量修改。');
+                } catch (error) {
+                    toastr.error(error.message);
+                } finally {
+                    this.syncEntryUndo();
+                }
+            } else {
+                openEntryTools(this, mode, selection.uids, button);
+            }
+            this.syncEntrySelection();
+        };
 
         const savedTheme = localStorage.getItem(THEME_KEY) || 'light';
         Actions.applyTheme(savedTheme);
@@ -246,6 +297,7 @@ export const UI = {
                 else if (action === 'rename') Actions.actionRename();
                 else if (action === 'delete') Actions.actionDelete();
                 else if (action === 'release-notes') this.openReleaseNotes();
+                else if (action === 'replace') openEntryTools(this, 'replace', this._entrySelection.uids, menuTrigger);
             };
         });
 
@@ -897,7 +949,7 @@ export const UI = {
     },
 
     getWarningList() {
-        return STATE.entries.filter(entry => entry.disable === false && entry.constant === false && !(entry.key?.length > 0));
+        return STATE.entries.filter(entry => entry.disable === false && entry.constant === false && !entry.vectorized && !(entry.key?.length > 0));
     },
 
     getExcludeRecursionWarningList() {
@@ -942,7 +994,7 @@ export const UI = {
 
     updateCardStatus(uid) {
         const entry = STATE.entries.find(e => e.uid === uid);
-        const card = document.querySelector(`.wb-card[data-uid="${uid}"]`);
+        const card = document.querySelector(`.wb-card[data-uid="${CSS.escape(String(uid))}"]`);
         if (!entry || !card) return;
 
         card.classList.remove('disabled', 'type-green', 'type-blue');
@@ -953,12 +1005,16 @@ export const UI = {
             if (entry.constant) card.classList.add('type-blue');
             else card.classList.add('type-green');
         }
+        const typeToggle = card.querySelector('.inp-type');
+        if (typeToggle) typeToggle.checked = Boolean(entry.constant);
+        const vectorLabel = card.querySelector('.wb-entry-vector');
+        if (vectorLabel) vectorLabel.hidden = !entry.vectorized || !!entry.constant;
 
         const tokenEl = card.querySelector('.wb-token-display');
         if (tokenEl) tokenEl.textContent = Actions.getTokenCountFast(entry.content);
         const warnContainer = card.querySelector('.wb-warning-container');
         if (warnContainer) {
-            const showWarning = entry.disable === false && entry.constant === false && !(entry.key?.length > 0);
+            const showWarning = entry.disable === false && entry.constant === false && !entry.vectorized && !(entry.key?.length > 0);
             warnContainer.innerHTML = showWarning ? `<i class="fa-solid fa-circle-exclamation wb-keyword-warning" style="color:#ef4444!important; margin-right:6px!important; cursor:pointer!important;" data-wb-tooltip="警告：绿灯条目已启用但未设置关键词，将无法触发"></i>` : '';
             // 为警告图标添加点击事件
             const warningIcon = warnContainer.querySelector('.wb-keyword-warning');
@@ -1044,7 +1100,7 @@ export const UI = {
         if (!this._searchTextCache) this._searchTextCache = new WeakMap();
         let text = this._searchTextCache.get(entry);
         if (text === undefined) {
-            text = `${entry.comment || ''} ${entry.content || ''}`.toLowerCase();
+            text = [entry.comment, ...(Array.isArray(entry.key) ? entry.key : []), ...(Array.isArray(entry.keysecondary) ? entry.keysecondary : []), entry.content].join('\n').toLowerCase();
             this._searchTextCache.set(entry, text);
         }
         return text;
@@ -1054,12 +1110,45 @@ export const UI = {
         if (this._searchTextCache && entry) this._searchTextCache.delete(entry);
     },
 
+    syncEntrySelection() {
+        const selection = this._entrySelection;
+        const bar = document.getElementById('wb-entry-selection');
+        if (!selection || !bar) return;
+        bar.hidden = !selection.active;
+        document.getElementById('wb-toggle-entry-selection').setAttribute('aria-pressed', String(selection.active));
+        const list = document.getElementById('wb-entry-list');
+        list.classList.toggle('wb-entry-multi-mode', selection.active);
+        for (const checkbox of list.querySelectorAll('.wb-entry-select')) {
+            checkbox.hidden = !selection.active;
+            checkbox.checked = selection.uids.has(checkbox.closest('.wb-card').dataset.uid);
+        }
+        bar.querySelector('output').textContent = `已选 ${selection.uids.size} 条`;
+        for (const button of bar.querySelectorAll('[data-entry-tool="clear"], [data-entry-tool="change"], [data-entry-tool="transfer"]')) {
+            button.disabled = !selection.uids.size;
+        }
+        this.syncEntryUndo();
+    },
+
+    syncEntryUndo() {
+        const button = document.querySelector('#wb-entry-selection [data-entry-tool="undo"]');
+        if (button) button.disabled = !Actions.canUndoEntryBatch(STATE.currentBookName);
+    },
+
     renderList(filterText = '', opts = {}) {
         const list = this._initVirtualList();
         if (!list) return;
         const term = (filterText || '').trim().toLowerCase();
         const entries = STATE.entries;
         const v = this._virtual;
+        const selection = this._entrySelection;
+        if (selection && selection.book !== STATE.currentBookName) {
+            selection.book = STATE.currentBookName;
+            selection.uids.clear();
+        } else if (selection?.uids.size && selection.entries !== entries) {
+            const existing = new Set(entries.map(entry => String(entry.uid)));
+            for (const uid of selection.uids) if (!existing.has(uid)) selection.uids.delete(uid);
+        }
+        if (selection) selection.entries = entries;
 
         // 过滤只在数据层完成，DOM 里永远只有视口附近的卡片
         let indices = null;
@@ -1080,6 +1169,7 @@ export const UI = {
 
         for (const card of Array.from(v.spacer.children)) card.remove();
         this._renderVisibleRange(true);
+        this.syncEntrySelection();
     },
 
     _renderVisibleRange(force = false) {
@@ -1207,12 +1297,13 @@ export const UI = {
             { v: 'after_example_messages', t: '示例消息之后' },
             { v: 'before_author_note', t: `作者注释之前` },
             { v: 'after_author_note', t: `作者注释之后` },
-            { v: 'at_depth', t: '@D' }
+            { v: 'at_depth', t: '@D' },
+            { v: 'outlet', t: 'Outlet' },
         ];
 
         const showCoreOnly = corePositions.includes(curPosStr);
         const hasKeys = keys.length > 0;
-        const showWarning = isEnabled && !isConstant && !hasKeys;
+        const showWarning = isEnabled && !isConstant && !entry.vectorized && !hasKeys;
         const warningIcon = showWarning ? `<i class="fa-solid fa-circle-exclamation wb-keyword-warning" style="margin-right:6px!important; cursor:pointer!important;" data-wb-tooltip="警告：绿灯条目已启用但未设置关键词，将无法触发"></i>` : '';
         const showExcludeRecursionWarning = isEnabled && !isConstant && entry.excludeRecursion !== true;
         const excludeRecursionWarningIcon = showExcludeRecursionWarning ? `<i class="fa-solid fa-triangle-exclamation wb-exclude-recursion-warning" style="margin-right:6px!important; cursor:pointer!important;" data-wb-tooltip="警告：此条目可能引发递归冲突，建议启用「不可递归」"></i>` : '';
@@ -1228,11 +1319,13 @@ export const UI = {
             <div class="wb-card-header">
                 <!-- 启用开关 -->
                 <div class="wb-header-item wb-item-enable">
+                    <input type="checkbox" class="wb-entry-select" aria-label="选中条目" ${this._entrySelection?.active ? '' : 'hidden'} ${this._entrySelection?.uids.has(String(entry.uid)) ? 'checked' : ''}>
                     <div class="wb-ctrl-group"><label class="wb-switch"><input type="checkbox" class="inp-enable" ${isEnabled ? 'checked' : ''}><span class="wb-slider purple"></span></label></div>
                 </div>
                 <!-- 类型开关 -->
                 <div class="wb-header-item wb-item-type">
                     <div class="wb-ctrl-group"><label class="wb-switch"><input type="checkbox" class="inp-type" ${isConstant ? 'checked' : ''}><span class="wb-slider blue"></span></label></div>
+                    <i class="fa-solid fa-link wb-entry-vector" title="向量化" aria-label="向量化" ${entry.vectorized && !isConstant ? '' : 'hidden'}></i>
                 </div>
                 <!-- 标题输入和警告图标 -->
                 <div class="wb-header-item wb-item-title">
@@ -1256,7 +1349,7 @@ export const UI = {
                 </div>
                 <!-- 预览和删除按钮 -->
                 <div class="wb-header-item wb-item-actions">
-                    <i class="fa-solid fa-eye btn-preview" style="cursor:pointer!important;padding:5px!important;" title="编辑内容"></i>
+                    <button type="button" class="wb-btn-circle btn-preview" title="编辑条目" aria-label="编辑条目"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
                     <i class="fa-solid fa-trash btn-delete" style="cursor:pointer!important;padding:5px!important;margin-left:5px!important;" title="删除条目"></i>
                 </div>
             </div>
@@ -1281,47 +1374,6 @@ export const UI = {
         // 事件委托：不在卡片上绑定，改为在父容器统一处理
 
         return card;
-    },
-
-    openContentPopup(entry, triggerBtn) {
-        const old = document.getElementById('wb-content-popup-overlay');
-        if (old) old.remove();
-
-        const overlay = document.createElement('div');
-        overlay.id = 'wb-content-popup-overlay';
-        overlay.className = 'wb-modal-overlay';
-        const popup = document.createElement('div');
-        popup.className = 'wb-content-popup';
-
-        let tempContent = entry.content || '';
-        let tempKeys = (entry.key || []).map(k => String(k).replace(/，/g, ',')).join(',');
-        const escapeHtml = (str) => (str || '').replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#039;'}[m]));
-
-        popup.innerHTML = `
-            <div class="wb-popup-header"><span>${entry.comment || '未命名条目'}</span></div>
-            <input class="wb-popup-input-keys" placeholder="关键词 (英文逗号分隔)" value="${escapeHtml(tempKeys)}">
-            <textarea class="wb-popup-textarea" placeholder="在此编辑内容...">${escapeHtml(tempContent)}</textarea>
-            <div class="wb-popup-footer"><button class="wb-btn-black btn-cancel">取消</button><button class="wb-btn-black btn-save">保存</button></div>
-        `;
-        overlay.appendChild(popup);
-        document.body.appendChild(overlay);
-
-        const keysInput = popup.querySelector('.wb-popup-input-keys');
-        const textarea = popup.querySelector('.wb-popup-textarea');
-        textarea.oninput = (e) => { tempContent = e.target.value; };
-        keysInput.oninput = (e) => { tempKeys = e.target.value; };
-
-        const close = () => overlay.remove();
-        popup.querySelector('.btn-cancel').onclick = close;
-        popup.querySelector('.btn-save').onclick = () => {
-            const finalKeys = tempKeys.replace(/，/g, ',').split(',').map(s => s.trim()).filter(Boolean);
-            Actions.updateEntry(entry.uid, d => {
-                d.content = tempContent;
-                d.key = finalKeys;
-            });
-            close();
-        };
-        overlay.onclick = (e) => { if (e.target === overlay) close(); };
     },
 
     compareGroupNames(a, b) {
@@ -2324,7 +2376,7 @@ export const UI = {
             if (e.target.dataset.edit) {
                 const entry = STATE.entries.find(en => en.uid === Number(e.target.dataset.edit));
                 if (entry) {
-                    this.openContentPopup(entry);
+                    openEntryEditor(this, entry);
                     overlay.remove();
                 }
             }
@@ -3108,7 +3160,7 @@ export const UI = {
         list.addEventListener('input', (e) => {
             const card = e.target.closest('.wb-card');
             if (!card) return;
-            const uid = Number(card.dataset.uid);
+            const uid = STATE.entries[Number(card.dataset.index)]?.uid;
 
             if (e.target.classList.contains('inp-name')) {
                 Actions.updateEntry(uid, d => d.comment = e.target.value);
@@ -3123,15 +3175,19 @@ export const UI = {
         list.addEventListener('change', (e) => {
             const card = e.target.closest('.wb-card');
             if (!card) return;
-            const uid = Number(card.dataset.uid);
+            const uid = STATE.entries[Number(card.dataset.index)]?.uid;
 
-            if (e.target.classList.contains('inp-enable')) {
+            if (e.target.classList.contains('wb-entry-select')) {
+                if (e.target.checked) this._entrySelection.uids.add(card.dataset.uid);
+                else this._entrySelection.uids.delete(card.dataset.uid);
+                this.syncEntrySelection();
+            } else if (e.target.classList.contains('inp-enable')) {
                 card.classList.toggle('disabled', !e.target.checked);
                 Actions.updateEntry(uid, d => d.disable = !e.target.checked);
             } else if (e.target.classList.contains('inp-type')) {
                 Actions.updateEntry(uid, d => {
                     d.constant = e.target.checked;
-                    if (d.constant) d.selective = false; else d.selective = true;
+                    d.vectorized = false;
                 });
             } else if (e.target.classList.contains('inp-pos')) {
                 const val = e.target.value;
@@ -3148,15 +3204,15 @@ export const UI = {
         list.addEventListener('click', (e) => {
             const card = e.target.closest('.wb-card');
             if (!card) return;
-            const uid = Number(card.dataset.uid);
+            const uid = STATE.entries[Number(card.dataset.index)]?.uid;
 
             if (e.target.classList.contains('btn-delete')) {
                 if (confirm("确定要删除此条目吗？")) {
                     Actions.deleteEntry(uid);
                 }
-            } else if (e.target.classList.contains('btn-preview')) {
+            } else if (e.target.closest('.btn-preview')) {
                 const entry = STATE.entries.find(e => e.uid === uid);
-                if (entry) this.openContentPopup(entry, e.target);
+                if (entry) openEntryEditor(this, entry, e.target.closest('.btn-preview'));
             }
         });
     }
