@@ -1,7 +1,7 @@
 // ui.js
 
 import { getContext } from '../../../extensions.js';
-import { CONFIG, STATE, THEME_KEY, WI_POSITION_MAP, WI_POSITION_MAP_REV } from './state.js';
+import { CONFIG, RELEASE_NOTES, STATE, THEME_KEY, WI_POSITION_MAP, WI_POSITION_MAP_REV } from './state.js';
 import { API } from './api.js';
 import { Actions } from './actions.js';
 import { logger } from './logger.js';
@@ -105,6 +105,7 @@ export const UI = {
                                 <div class="wb-menu-item" data-action="create"><i class="fa-solid fa-plus"></i> 新建世界书</div>
                                 <div class="wb-menu-item" data-action="rename"><i class="fa-solid fa-pen"></i> 重命名世界书</div>
                                 <div class="wb-menu-item danger" data-action="delete"><i class="fa-solid fa-trash"></i> 删除世界书</div>
+                                <div class="wb-menu-item" data-action="release-notes"><i class="fa-solid fa-circle-info"></i> 版本更新说明</div>
                             </div>
                         </div>
                         <div class="wb-menu-wrapper">
@@ -158,6 +159,23 @@ export const UI = {
 
         const $ = (sel) => panel.querySelector(sel);
         const $$ = (sel) => panel.querySelectorAll(sel);
+        const panelEvents = new AbortController();
+        let closing = false;
+        const closePanel = async () => {
+            if (closing) return;
+            closing = true;
+            try {
+                await Actions.flushPendingSave();
+            } catch (error) {
+                toastr.error(`保存世界书失败。${error.message}。可再次关闭以重试。`);
+                return;
+            } finally {
+                closing = false;
+            }
+            Actions.clearPendingTokenCounts();
+            panelEvents.abort();
+            panel.remove();
+        };
 
         // ESC 快捷键：优先关闭子弹窗，如果没有子弹窗则关闭主面板
         const escHandler = (e) => {
@@ -172,20 +190,13 @@ export const UI = {
                     openDropdowns.forEach(el => el.classList.remove('show'));
                 } else {
                     // 没有子弹窗，关闭主面板
-                    const mainPanel = document.getElementById(CONFIG.id);
-                    if (mainPanel) {
-                        Actions.flushPendingSave().then(() => mainPanel.remove());
-                    }
+                    closePanel();
                 }
             }
         };
-        document.addEventListener('keydown', escHandler);
+        document.addEventListener('keydown', escHandler, { signal: panelEvents.signal });
 
-        $('#wb-close').onclick = async () => {
-            document.removeEventListener('keydown', escHandler);
-            await Actions.flushPendingSave();
-            panel.remove();
-        };
+        $('#wb-close').onclick = closePanel;
         $$('.wb-tab').forEach(el => el.onclick = () => Actions.switchView(el.dataset.tab));
         $('#wb-book-selector').addEventListener('change', (e) => Actions.loadBook(e.target.value));
         $('#wb-search-entry').oninput = this.debounce((e) => this.renderList(e.target.value), 250);
@@ -234,13 +245,14 @@ export const UI = {
                 else if (action === 'create') Actions.actionCreateNew();
                 else if (action === 'rename') Actions.actionRename();
                 else if (action === 'delete') Actions.actionDelete();
+                else if (action === 'release-notes') this.openReleaseNotes();
             };
         });
 
         document.addEventListener('click', (e) => {
             if (menuDropdown.classList.contains('show') && !menuTrigger.contains(e.target) && !menuDropdown.contains(e.target)) menuDropdown.classList.remove('show');
             if (analysisMenu.classList.contains('show') && !analysisBtn.contains(e.target) && !analysisMenu.contains(e.target)) analysisMenu.classList.remove('show');
-        });
+        }, { signal: panelEvents.signal });
 
         const fileInput = $('#wb-import-file');
         fileInput.onchange = (e) => {
@@ -346,6 +358,36 @@ export const UI = {
                 }, 50);
             }
         }
+    },
+
+    openReleaseNotes() {
+        const overlay = document.createElement('div');
+        overlay.className = 'wb-sort-modal-overlay';
+        overlay.innerHTML = `
+            <div class="wb-sort-modal" role="dialog" aria-modal="true" aria-labelledby="wb-release-notes-title">
+                <div class="wb-sort-header">
+                    <span id="wb-release-notes-title">版本更新说明</span>
+                    <button class="wb-btn-black" type="button">关闭</button>
+                </div>
+                <div class="wb-sort-body"></div>
+            </div>`;
+        const body = overlay.querySelector('.wb-sort-body');
+        for (const { version, changes } of RELEASE_NOTES.slice(0, 2)) {
+            const heading = document.createElement('h3');
+            heading.textContent = version;
+            const list = document.createElement('ul');
+            for (const change of changes) {
+                const item = document.createElement('li');
+                item.textContent = change;
+                list.appendChild(item);
+            }
+            body.append(heading, list);
+        }
+        const closeButton = overlay.querySelector('button');
+        closeButton.onclick = () => overlay.remove();
+        overlay.onclick = (event) => { if (event.target === overlay) overlay.remove(); };
+        document.body.appendChild(overlay);
+        closeButton.focus();
     },
 
     showFirstOpenHintModal() {
@@ -913,7 +955,7 @@ export const UI = {
         }
 
         const tokenEl = card.querySelector('.wb-token-display');
-        if (tokenEl) tokenEl.textContent = Actions.getTokenCount(entry.content);
+        if (tokenEl) tokenEl.textContent = Actions.getTokenCountFast(entry.content);
         const warnContainer = card.querySelector('.wb-warning-container');
         if (warnContainer) {
             const showWarning = entry.disable === false && entry.constant === false && !(entry.key?.length > 0);
@@ -1272,11 +1314,11 @@ export const UI = {
         const close = () => overlay.remove();
         popup.querySelector('.btn-cancel').onclick = close;
         popup.querySelector('.btn-save').onclick = () => {
-            Actions.updateEntry(entry.uid, d => d.content = tempContent);
             const finalKeys = tempKeys.replace(/，/g, ',').split(',').map(s => s.trim()).filter(Boolean);
-            Actions.updateEntry(entry.uid, d => { d.key = finalKeys; });
-            this.updateCardStatus(entry.uid);
-            this.renderGlobalStats();
+            Actions.updateEntry(entry.uid, d => {
+                d.content = tempContent;
+                d.key = finalKeys;
+            });
             close();
         };
         overlay.onclick = (e) => { if (e.target === overlay) close(); };
@@ -1850,10 +1892,19 @@ export const UI = {
 
         overlay.querySelector('#wb-sort-close').onclick = () => overlay.remove();
         overlay.querySelector('#wb-sort-cancel').onclick = () => overlay.remove();
-        overlay.querySelector('#wb-sort-save').onclick = async () => {
-            await API.saveBookEntries(STATE.currentBookName, STATE.entries);
-            Actions.sortByPriority();
-            overlay.remove();
+        const saveButton = overlay.querySelector('#wb-sort-save');
+        saveButton.onclick = async () => {
+            saveButton.disabled = true;
+            try {
+                Actions.queueEntrySave();
+                await Actions.flushPendingSave();
+                Actions.sortByPriority();
+                overlay.remove();
+            } catch (error) {
+                toastr.error(`保存分组排序失败。${error.message}。可再次保存以重试。`);
+            } finally {
+                saveButton.disabled = false;
+            }
         };
     },
 
@@ -2397,14 +2448,7 @@ export const UI = {
 
             toastr.clear(loadingToast);
 
-            activatedEntries.sort((a, b) => {
-                const scoreA = Actions.getEntrySortScore(a);
-                const scoreB = Actions.getEntrySortScore(b);
-                if (scoreA !== scoreB) return scoreB - scoreA; 
-                const orderA = a.order ?? 0;
-                const orderB = b.order ?? 0;
-                return (orderA - orderB) || (a.uid - b.uid);
-            });
+            Actions.sortEntries(activatedEntries);
 
             let sidebarHtml = '';
             let contentHtml = '';

@@ -12,6 +12,24 @@ export const CONFIG = {
 
 export const THEME_KEY = 'wb_ctx_theme';
 
+export const RELEASE_NOTES = [
+    {
+        version: '2.5.1',
+        changes: [
+            '适配 TauriTavern 2.5.1。世界书编辑等待写入完成，切书和关闭面板时会保存当前编辑，写入失败可重试。',
+            '修复角色主要世界书、全局世界书和聊天世界书绑定。重命名时同步角色、用户画像、当前聊天的绑定及插件分组。',
+            '大世界书切换后取消旧书的排队 Token 计数。角色绑定列表直接使用 TT 的角色摘要，排序和编辑减少重复刷新。',
+        ],
+    },
+    {
+        version: '2.5.0',
+        changes: [
+            '提供世界书条目编辑、绑定管理、分组、筛选以及导入导出。',
+            '世界书列表采用虚拟滚动，Token 计数在后台异步完成。',
+        ],
+    },
+];
+
 export const STATE = {
     currentView: 'editor', // 'editor' | 'binding' | 'manage'
     currentBookName: null,
@@ -40,14 +58,8 @@ export const STATE = {
         chat: null
     },
 
-    debouncer: null,
-
     boundBooksCacheVersion: 0,
-    boundBooksCache: null,
-
-    // 最近一次插件自身保存的 { name, data, ts }：用于在 WORLDINFO_UPDATED 中
-    // 识别自身保存并跳过整表重载（避免输入焦点丢失与重复渲染）
-    lastSelfSave: null
+    boundBooksCache: null
 };
 
 export const WI_POSITION_MAP = {

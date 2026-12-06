@@ -2,9 +2,100 @@
 
 import { getContext } from '../../../extensions.js';
 import { getCharaFilename } from '../../../utils.js';
-import { world_info, world_names, selected_world_info, deleteWorldInfo } from '../../../world-info.js';
+import * as hostApp from '../../../../script.js';
+import * as hostWorldInfo from '../../../world-info.js';
+import { world_info, world_names, selected_world_info } from '../../../world-info.js';
 import { CONFIG, STATE } from './state.js';
 import { logger } from './logger.js';
+
+const pendingBookSaves = new Map();
+const ownWorldInfoWrites = new WeakSet();
+let bookNameChanges = Promise.resolve();
+
+function queueBookNameChange(change) {
+    const pending = bookNameChanges.then(change);
+    bookNameChanges = pending.catch(() => {});
+    return pending;
+}
+
+function assertBookNameAvailable(name) {
+    if (world_names.some(existing => existing.localeCompare(name, undefined, { sensitivity: 'base' }) === 0)) {
+        throw new Error(`世界书已存在：${name}`);
+    }
+}
+
+export function isOwnWorldInfoWrite(data) {
+    return ownWorldInfoWrites.has(data);
+}
+
+export async function persistSettings() {
+    if (!globalThis.__TAURITAVERN__ || typeof hostApp.saveSettings !== 'function') {
+        getContext().saveSettingsDebounced();
+        return;
+    }
+    if (!await hostApp.saveSettings()) throw new Error('酒馆设置写入失败');
+}
+
+async function saveDocument(name, data) {
+    ownWorldInfoWrites.add(data);
+    await getContext().saveWorldInfo(name, data, true);
+}
+
+async function postJson(path, body, errorMessage) {
+    const response = await fetch(path, {
+        method: 'POST',
+        headers: getContext().getRequestHeaders(),
+        body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`${errorMessage} (HTTP ${response.status})`);
+    return response.json();
+}
+
+export async function normalizeBookName(name) {
+    if (!globalThis.__TAURITAVERN__) return name;
+    const result = await postJson('/api/worldinfo/sanitize-name', { name, importFilename: false }, '世界书名称无效');
+    if (!result.name) throw new Error('世界书名称无效');
+    return result.name;
+}
+
+async function mergePrimaryWorld(characters, name) {
+    const avatars = characters.map(character => character.avatar);
+    const result = await postJson('/api/characters/merge-attributes', {
+        avatars,
+        data: { data: { extensions: { world: name } } },
+    }, '角色主要世界书绑定写入失败');
+    const updated = new Set(result.updated || []);
+    for (const character of characters) {
+        if (!updated.has(character.avatar)) continue;
+        character.data ??= {};
+        character.data.extensions ??= {};
+        character.data.extensions.world = name;
+    }
+    const context = getContext();
+    const active = context.characters?.[context.characterId];
+    if (active && updated.has(active.avatar)) {
+        const field = document.getElementById('character_world');
+        if (field) field.value = name;
+        hostWorldInfo.setWorldInfoButtonClass?.(context.characterId);
+    }
+    if (avatars.some(avatar => !updated.has(avatar))) {
+        invalidateBoundBooksCache();
+        throw new Error('部分角色的主要世界书绑定写入失败');
+    }
+}
+
+export function setGlobalBindings(names) {
+    selected_world_info.splice(0, selected_world_info.length, ...names);
+    world_info.globalSelect = selected_world_info;
+    const select = document.getElementById('world_info');
+    if (select) {
+        const selected = new Set(names);
+        for (const option of select.options) {
+            option.selected = option.value !== '' && selected.has(world_names[Number(option.value)]);
+        }
+        globalThis.$?.(select).trigger('change.select2');
+    }
+}
 
 /**
  * [兼容性 Polyfill] 更新角色主要世界书
@@ -17,6 +108,16 @@ export async function charUpdatePrimaryWorld(name) {
     const character = context.characters[charId];
     if (!character) return;
 
+    if ((character.data?.extensions?.world || '') === name) return;
+    if (globalThis.__TAURITAVERN__) {
+        await mergePrimaryWorld([character], name);
+        return;
+    }
+    if (typeof hostWorldInfo.charUpdatePrimaryWorld === 'function') {
+        await hostWorldInfo.charUpdatePrimaryWorld(name);
+        return;
+    }
+    character.data ??= {};
     if (!character.data.extensions) character.data.extensions = {};
     character.data.extensions.world = name;
 
@@ -40,9 +141,10 @@ export async function charUpdatePrimaryWorld(name) {
 /**
  * [兼容性 Polyfill] 设置角色辅助世界书列表
  */
-export function charSetAuxWorlds(fileName, books) {
+export function charSetAuxWorlds(fileName, books, save = true) {
     const context = getContext();
 
+    if (!fileName) return;
     if (!world_info.charLore) world_info.charLore = [];
 
     const idx = world_info.charLore.findIndex(e => e.name === fileName);
@@ -55,7 +157,7 @@ export function charSetAuxWorlds(fileName, books) {
         world_info.charLore[idx].extraBooks = books;
     }
 
-    if (context.saveSettingsDebounced) {
+    if (save && context.saveSettingsDebounced) {
         context.saveSettingsDebounced();
     }
 }
@@ -108,7 +210,8 @@ export async function setCharBindings(type, worldName, isEnabled) {
             currentBooks = currentBooks.filter(name => name !== worldName);
         }
 
-        charSetAuxWorlds(charFileName, currentBooks);
+        charSetAuxWorlds(charFileName, currentBooks, false);
+        await persistSettings();
 
         // Only the target worldbook's aux changes
         updateBoundBooksCacheEntry(worldName, {
@@ -118,42 +221,43 @@ export async function setCharBindings(type, worldName, isEnabled) {
     }
 
     if (type === 'chat') {
-        if (!character) return;
-        const chatName = context.chatId?.replace('.jsonl', '') || '';
-        // For single character mode, entity is always the character
-        const entityName = charName;
-        const oldChatWb = context.chatMetadata?.world_info || null;
-
-        if (isEnabled) {
-            context.chatMetadata['world_info'] = worldName;
-            // Remove from old chat binding if any and different
-            if (oldChatWb && oldChatWb !== worldName) {
-                updateBoundBooksCacheEntry(oldChatWb, {
-                    chat: { add: [], remove: [{ charName: entityName, chatName }] }
-                });
+        if (!context.chatId || !context.chatMetadata) return;
+        const previous = context.chatMetadata.world_info;
+        if (!isEnabled && worldName && previous !== worldName) return;
+        const next = isEnabled ? worldName : '';
+        if ((previous || '') === next) return;
+        if (next) context.chatMetadata.world_info = next;
+        else delete context.chatMetadata.world_info;
+        try {
+            if (typeof context.saveMetadata === 'function') {
+                if (await context.saveMetadata() === false) throw new Error('聊天世界书绑定写入失败');
             }
-            // Add to new chat binding
-            updateBoundBooksCacheEntry(worldName, {
-                chat: { add: [{ charName: entityName, chatName }], remove: [] }
-            });
-        } else {
-            if (oldChatWb === worldName) {
-                delete context.chatMetadata['world_info'];
-                updateBoundBooksCacheEntry(worldName, {
-                    chat: { add: [], remove: [{ charName: entityName, chatName }] }
-                });
-            }
+            else context.saveMetadataDebounced();
+        } catch (error) {
+            if (previous) context.chatMetadata.world_info = previous;
+            else delete context.chatMetadata.world_info;
+            throw error;
         }
-        context.saveMetadataDebounced();
+        invalidateBoundBooksCache();
         return;
     }
 
     if (type === 'global') {
-        const command = isEnabled
-            ? `/world silent=true "${worldName}"`
-            : `/world state=off silent=true "${worldName}"`;
-        await context.executeSlashCommands(command);
+        const previous = [...selected_world_info];
+        const next = new Set(previous);
+        if (isEnabled) next.add(worldName);
+        else next.delete(worldName);
+        setGlobalBindings([...next]);
+        try {
+            await persistSettings();
+        } catch (error) {
+            setGlobalBindings(previous);
+            throw error;
+        }
         updateBoundBooksCacheEntry(worldName, { global: isEnabled });
+        if (hostApp.event_types?.WORLDINFO_SETTINGS_UPDATED) {
+            await hostApp.eventSource.emit(hostApp.event_types.WORLDINFO_SETTINGS_UPDATED);
+        }
         return;
     }
 
@@ -173,6 +277,10 @@ export function invalidateBoundBooksCache() {
 export function extractPrimaryWorld(charObj) {
     if (!charObj) return null;
     const d = charObj.data || {};
+    if (globalThis.__TAURITAVERN__) {
+        const name = d.extensions?.world;
+        return typeof name === 'string' && name ? name : null;
+    }
     const candidates = [
         d.extensions?.world,
         d.world,
@@ -245,7 +353,7 @@ function updateBoundBooksCacheEntry(bookName, delta) {
 
 export const API = {
     async getAllBookNames() {
-        return [...(world_names || [])].sort((a, b) => a.localeCompare(b));
+        return getContext().getWorldInfoNames?.() ?? [...(world_names || [])];
     },
 
     /**
@@ -296,6 +404,7 @@ export const API = {
     },
 
     async loadBook(name) {
+        if (!await this.worldbookExists(name)) throw new Error(`世界书不存在：${name}`);
         const data = await getContext().loadWorldInfo(name);
         if (!data) throw new Error(`Worldbook ${name} not found`);
 
@@ -310,32 +419,20 @@ export const API = {
             return;
         }
 
-        const oldData = await getContext().loadWorldInfo(name) || { entries: {} };
-        const newEntriesObj = {};
-
-        entriesArray.forEach(entry => {
-            const uid = entry.uid;
-            const oldEntry = (oldData.entries && oldData.entries[uid]) ? oldData.entries[uid] : {};
-            const safeEntry = structuredClone(entry);
-            newEntriesObj[uid] = { ...oldEntry, ...safeEntry };
+        const snapshot = structuredClone(entriesArray);
+        const previous = pendingBookSaves.get(name) ?? Promise.resolve();
+        const pending = previous.catch(() => {}).then(async () => {
+            if (!await this.worldbookExists(name)) throw new Error(`世界书不存在：${name}`);
+            const oldData = await getContext().loadWorldInfo(name);
+            const newEntries = Object.fromEntries(snapshot.map(entry => [entry.uid, {
+                ...oldData?.entries?.[entry.uid], ...entry,
+            }]));
+            await saveDocument(name, { ...oldData, entries: newEntries });
+        }).finally(() => {
+            if (pendingBookSaves.get(name) === pending) pendingBookSaves.delete(name);
         });
-
-        const newData = { ...oldData, entries: newEntriesObj };
-        // 记录本次保存的数据对象，供 WORLDINFO_UPDATED 监听器识别"自身保存"并跳过多余重载
-        STATE.lastSelfSave = { name, data: newData, ts: Date.now() };
-        await getContext().saveWorldInfo(name, newData, false);
-    },
-
-    async createEntry(name, newEntriesArray) {
-        const currentEntries = await this.loadBook(name);
-        const combined = [...newEntriesArray, ...currentEntries];
-        await this.saveBookEntries(name, combined);
-    },
-
-    async deleteEntries(name, uidsToDelete) {
-        let currentEntries = await this.loadBook(name);
-        currentEntries = currentEntries.filter(e => !uidsToDelete.includes(e.uid));
-        await this.saveBookEntries(name, currentEntries);
+        pendingBookSaves.set(name, pending);
+        await pending;
     },
 
     async getAllBoundBookNames(forceRefresh = false) {
@@ -344,15 +441,18 @@ export const API = {
             return STATE.boundBooksCache.data;
         }
 
-        const context = getContext();
+        const isTauriTavern = Boolean(globalThis.__TAURITAVERN__);
+        let context = getContext();
         // 仅在角色列表尚未加载时才补一次全量请求；正常情况下直接复用内存列表：
         // /api/characters/all 需要服务端逐个读取角色卡文件，数百角色时开销可观。
-        if (typeof context.getCharacters === 'function' && (!context.characters || context.characters.length === 0)) {
+        if (!isTauriTavern && typeof context.getCharacters === 'function' && (!context.characters || context.characters.length === 0)) {
             await context.getCharacters();
+            context = getContext();
         }
 
+        const version = STATE.boundBooksCacheVersion;
         const characters = context.characters || [];
-        const boundMap = {};
+        const boundMap = Object.create(null);
 
         const initBook = (name) => {
             if (name && !boundMap[name]) {
@@ -379,42 +479,38 @@ export const API = {
         // 角色分批扫描：优先从内存中的列表数据直接读取绑定。
         // 浅层角色数据（performance.lazyLoadCharacters）同样带有 data.extensions.world，
         // 因此绝大多数情况下无需再逐个请求 /api/characters/get。
-        const batchSize = 30;
         const avatarToName = new Map();
-        for (const c of characters) {
-            if (c?.avatar) avatarToName.set(String(c.avatar).replace(/\.png$/, ''), c.name || c.avatar);
+        const addPrimary = (character, name) => {
+            if (!name) return;
+            initBook(name);
+            const displayName = character.name || '未知角色';
+            if (!boundMap[name].primary.includes(displayName)) boundMap[name].primary.push(displayName);
+        };
+        const shallow = [];
+        for (const character of characters) {
+            if (!character?.avatar) continue;
+            avatarToName.set(getCharaFilename(null, { manualAvatarKey: character.avatar }), character.name || character.avatar);
+            // TT 的浅层角色列表也始终提供权威的 extensions.world 字段。
+            const primary = extractPrimaryWorld(character);
+            addPrimary(character, primary);
+            if (!isTauriTavern && !primary && character.shallow) shallow.push(character);
         }
-        for (let i = 0; i < characters.length; i += batchSize) {
-            const chunk = characters.slice(i, i + batchSize);
-            await Promise.all(chunk.map(async (charItem) => {
-                if (!charItem || !charItem.avatar) return;
-
-                const curCharName = charItem.name || '未知角色';
-                let primaryWb = extractPrimaryWorld(charItem);
-
-                // 仅当列表数据里没有绑定信息、且对象是浅层数据时才补一次完整请求
-                if (!primaryWb && charItem.shallow) {
-                    try {
-                        const res = await fetch('/api/characters/get', {
-                            method: 'POST',
-                            headers: context.getRequestHeaders(),
-                            body: JSON.stringify({ avatar_url: charItem.avatar })
-                        });
-                        if (res.ok) {
-                            primaryWb = extractPrimaryWorld(await res.json());
-                        }
-                    } catch (e) {
-                        console.warn(`Failed to load full data for ${charItem.name}`, e);
-                    }
-                }
-
-                if (primaryWb) {
-                    initBook(primaryWb);
-                    if (!boundMap[primaryWb].primary.includes(curCharName)) {
-                        boundMap[primaryWb].primary.push(curCharName);
-                    }
+        const batchSize = 30;
+        for (let i = 0; i < shallow.length; i += batchSize) {
+            await Promise.all(shallow.slice(i, i + batchSize).map(async character => {
+                try {
+                    const card = await postJson('/api/characters/get', { avatar_url: character.avatar }, '读取角色失败');
+                    addPrimary(character, extractPrimaryWorld(card));
+                } catch (error) {
+                    logger.warn('Failed to load full character:', character.name, error);
                 }
             }));
+        }
+
+        for (const name of selected_world_info) {
+            if (!name) continue;
+            initBook(name);
+            boundMap[name].global = true;
         }
 
         // 附加世界书（charLore）与当前聊天绑定都保存在内存设置里，无额外 I/O，直接并入映射，
@@ -435,7 +531,8 @@ export const API = {
         const curChatWb = context.chatMetadata?.world_info;
         if (curChatWb && typeof curChatWb === 'string') {
             initBook(curChatWb);
-            const charName = context.characters?.[context.characterId]?.name;
+            const group = context.groups?.find(group => String(group.id) === String(context.groupId));
+            const charName = group?.name || context.characters?.[context.characterId]?.name;
             const chatName = String(context.chatId || '').replace(/\.jsonl$/, '');
             if (charName) {
                 const exists = boundMap[curChatWb].chat.some(c => c.charName === charName && c.chatName === chatName);
@@ -444,7 +541,8 @@ export const API = {
         }
 
         // 缓存结果
-        STATE.boundBooksCache = { data: boundMap, version: STATE.boundBooksCacheVersion };
+        if (version !== STATE.boundBooksCacheVersion) return this.getAllBoundBookNames();
+        STATE.boundBooksCache = { data: boundMap, version };
         return boundMap;
     },
 
@@ -459,109 +557,89 @@ export const API = {
     },
 
     async createWorldbook(name) {
-        await getContext().saveWorldInfo(name, { entries: {} }, true);
-        await getContext().updateWorldInfoList();
+        return queueBookNameChange(async () => {
+            const canonical = await normalizeBookName(name);
+            const context = getContext();
+            await context.updateWorldInfoList();
+            assertBookNameAvailable(canonical);
+            await saveDocument(canonical, { entries: {} });
+            await context.updateWorldInfoList();
+            return canonical;
+        });
     },
-    async deleteWorldbook(name) {
-        let deleted = false;
-        // 优先调用 ST 官方删除函数：会同步清理 worldInfoCache、全局启用列表、
-        // persona 绑定与角色卡上的失效引用
-        if (typeof deleteWorldInfo === 'function') {
-            try {
-                deleted = await deleteWorldInfo(name);
-            } catch (e) {
-                logger.warn('deleteWorldInfo failed, falling back to raw API:', e);
-            }
-        }
-        if (!deleted) {
+
+    async deleteWorldbook(name, options) {
+        await pendingBookSaves.get(name);
+        if (!await this.worldbookExists(name)) return;
+        if (typeof hostWorldInfo.deleteWorldInfo === 'function') {
+            const deleted = await hostWorldInfo.deleteWorldInfo(name, options);
+            if (!deleted && await this.worldbookExists(name)) throw new Error(`删除世界书失败：${name}`);
+        } else {
             const response = await fetch('/api/worldinfo/delete', {
                 method: 'POST',
                 headers: getContext().getRequestHeaders(),
                 body: JSON.stringify({ name }),
             });
-            // 文件可能已不存在（例如重复删除）：刷新列表核实，仍存在才视为失败
             await getContext().updateWorldInfoList();
-            if (!response.ok && (world_names || []).includes(name)) {
+            if (!response.ok && world_names.includes(name)) {
                 throw new Error(`删除世界书失败 (HTTP ${response.status})`);
             }
         }
         invalidateBoundBooksCache();
     },
+
     async renameWorldbook(oldName, newName) {
-        const data = await getContext().loadWorldInfo(oldName);
-        if (data) {
-            // Show loading overlay
-            const loader = document.createElement('div');
-            loader.className = 'wb-sort-modal-overlay';
-            loader.style.zIndex = '25000';
-            loader.innerHTML = `
-                <div class="wb-export-card" style="width:320px;text-align:center;padding:24px 16px;">
-                    <div style="font-size:2em;color:var(--SmartThemeAccentColor);margin-bottom:12px;"><i class="fa-solid fa-circle-notch fa-spin"></i></div>
-                    <div style="font-weight:600">正在重命名世界书并同步绑定信息中，请稍候...</div>
-                </div>`;
-            document.body.appendChild(loader);
-
+        return queueBookNameChange(async () => {
+            const context = getContext();
+            const canonical = await normalizeBookName(newName);
+            await context.updateWorldInfoList();
+            if (!world_names.includes(oldName)) throw new Error(`世界书不存在：${oldName}`);
+            assertBookNameAvailable(canonical);
+            await pendingBookSaves.get(oldName);
+            const data = await context.loadWorldInfo(oldName);
+            if (!data) throw new Error(`读取世界书失败：${oldName}`);
+            await saveDocument(canonical, data);
             try {
-                await getContext().saveWorldInfo(newName, data, true);
-
-                const context = getContext();
-
-                // Migrate current character's primary binding if set
-                const { primary } = await this.getCharBindings();
-                if (primary === oldName) {
-                    const charId = context.characterId;
-                    if (charId != null && context.characters[charId]) {
-                        context.characters[charId].data.extensions = context.characters[charId].data.extensions || {};
-                        context.characters[charId].data.extensions.world = newName;
-                        if (context.saveCharacterDebounced) context.saveCharacterDebounced();
-                    }
+                await context.updateWorldInfoList();
+                if (globalThis.__TAURITAVERN__) {
+                    const linked = (context.characters || []).filter(card => card?.avatar && extractPrimaryWorld(card) === oldName);
+                    if (linked.length) await mergePrimaryWorld(linked, canonical);
+                } else if ((await this.getCharBindings()).primary === oldName) {
+                    await charUpdatePrimaryWorld(canonical);
                 }
 
-                // Migrate auxiliary bindings globally (all characters)
-                const charLore = world_info.charLore || [];
-                let auxModified = false;
-                for (const entry of charLore) {
-                    if (Array.isArray(entry.extraBooks)) {
-                        const idx = entry.extraBooks.indexOf(oldName);
-                        if (idx !== -1) {
-                            entry.extraBooks[idx] = newName;
-                            auxModified = true;
-                        }
-                    }
+                for (const entry of world_info.charLore || []) {
+                    if (!entry.extraBooks?.includes(oldName)) continue;
+                    entry.extraBooks = [...new Set(entry.extraBooks.map(name => name === oldName ? canonical : name))];
                 }
-                if (auxModified) {
-                    world_info.charLore = charLore;
-                    context.saveSettingsDebounced();
+                const settings = context.powerUserSettings;
+                if (settings?.persona_description_lorebook === oldName) settings.persona_description_lorebook = canonical;
+                for (const persona of Object.values(settings?.persona_descriptions || {})) {
+                    if (persona?.lorebook === oldName) persona.lorebook = canonical;
                 }
+                if (selected_world_info.includes(oldName)) {
+                    setGlobalBindings(selected_world_info.map(name => name === oldName ? canonical : name));
+                }
+                if (context.chatMetadata?.world_info === oldName) await setCharBindings('chat', canonical, true);
 
-                // Migrate global bindings
-                const globalBindings = selected_world_info || [];
-                const gIdx = globalBindings.indexOf(oldName);
-                if (gIdx !== -1) {
-                    globalBindings[gIdx] = newName;
-                    world_info.globalSelect = globalBindings;
-                    context.saveSettingsDebounced();
+                const metadata = this.getMetadata();
+                if (Object.hasOwn(metadata, oldName)) {
+                    Object.defineProperty(metadata, canonical, {
+                        value: metadata[oldName], writable: true, enumerable: true, configurable: true,
+                    });
+                    context.extensionSettings[CONFIG.settingsKey] = metadata;
                 }
-
-                // Migrate chat binding
-                if (context.chatMetadata?.world_info === oldName) {
-                    context.chatMetadata.world_info = newName;
-                    context.saveMetadataDebounced();
+                await persistSettings();
+                await this.deleteWorldbook(oldName, { saveLinkedCharacter: false });
+                if (Object.hasOwn(metadata, oldName)) {
+                    delete metadata[oldName];
+                    await this.saveMetadata(metadata);
                 }
-
-                // Migrate cache entry to new name before deletion, if present
-                if (STATE.boundBooksCache && STATE.boundBooksCache.data[oldName]) {
-                    STATE.boundBooksCache.data[newName] = STATE.boundBooksCache.data[oldName];
-                    delete STATE.boundBooksCache.data[oldName];
-                }
-                await this.deleteWorldbook(oldName);
+                return canonical;
+            } catch (error) {
                 invalidateBoundBooksCache();
-            } catch (e) {
-                logger.error("Rename failed:", e);
-                toastr.error("重命名过程中出现错误: " + e.message);
-            } finally {
-                loader.remove();
+                throw new Error(`已写入「${canonical}」。重命名未完整结束，请核对新书和原世界书「${oldName}」。${error.message}`, { cause: error });
             }
-        }
+        });
     }
 };

@@ -4,7 +4,10 @@ import { getContext } from '../../../extensions.js';
 import { event_types, eventSource } from '../../../../script.js';
 import { getCharaFilename } from '../../../utils.js';
 import { CONFIG, STATE, THEME_KEY } from './state.js';
-import { API, setCharBindings, charSetAuxWorlds, invalidateBoundBooksCache, extractPrimaryWorld } from './api.js';
+import {
+    API, setCharBindings, charSetAuxWorlds, invalidateBoundBooksCache, extractPrimaryWorld,
+    normalizeBookName, persistSettings, setGlobalBindings, isOwnWorldInfoWrite,
+} from './api.js';
 import { UI } from './ui.js';
 import { logger } from './logger.js';
 
@@ -19,10 +22,18 @@ const TOKEN_MAX_CONCURRENCY = 4;
 const TOKEN_CACHE_LIMIT = 2000;
 const tokenCountCache = new Map(); // text -> 精确 token 数
 const estimateCache = new Map();   // text -> 估算 token 数（统计行高频遍历时避免重复编码）
-const tokenPending = new Set();    // 排队中/请求中的 text
-const tokenQueue = [];
+const tokenQueue = new Set();
+const tokenInFlight = new Map();
+const editedTokenEntries = new Set();
 let tokenActive = 0;
+let tokenGeneration = 0;
+let tokenEditTimer;
 let tokenTextEncoder = null;
+let bookLoad;
+let editVersion = 0;
+let pendingEdit;
+let pendingEditTimer;
+let pendingEditSave;
 
 function estimateTokens(text) {
     const hit = estimateCache.get(text);
@@ -42,18 +53,22 @@ function estimateTokens(text) {
 }
 
 function pumpTokenQueue() {
-    while (tokenActive < TOKEN_MAX_CONCURRENCY && tokenQueue.length > 0) {
-        const text = tokenQueue.shift();
+    while (tokenActive < TOKEN_MAX_CONCURRENCY && tokenQueue.size > 0) {
+        const text = tokenQueue.values().next().value;
+        tokenQueue.delete(text);
+        const generation = tokenGeneration;
+        tokenInFlight.set(text, generation);
         tokenActive++;
         Promise.resolve()
             .then(() => {
+                if (generation !== tokenGeneration) return null;
                 const ctx = getContext();
                 if (typeof ctx.getTokenCountAsync === 'function') return ctx.getTokenCountAsync(text);
                 // 旧版本 ST 兼容：退化为同步计数（仅在异步接口缺失时）
                 return typeof ctx.getTokenCount === 'function' ? ctx.getTokenCount(text) : null;
             })
             .then((count) => {
-                if (typeof count === 'number' && Number.isFinite(count) && count >= 0) {
+                if (generation === tokenGeneration && typeof count === 'number' && Number.isFinite(count) && count >= 0) {
                     tokenCountCache.set(text, count);
                     if (tokenCountCache.size > TOKEN_CACHE_LIMIT) {
                         tokenCountCache.delete(tokenCountCache.keys().next().value);
@@ -63,7 +78,7 @@ function pumpTokenQueue() {
             })
             .catch(() => { /* 保留估算值 */ })
             .finally(() => {
-                tokenPending.delete(text);
+                if (tokenInFlight.get(text) === generation) tokenInFlight.delete(text);
                 tokenActive--;
                 pumpTokenQueue();
             });
@@ -71,22 +86,47 @@ function pumpTokenQueue() {
 }
 
 function scheduleTokenCount(text) {
-    if (!text || tokenPending.has(text) || tokenCountCache.has(text)) return;
+    if (!text || tokenInFlight.has(text) || tokenCountCache.has(text)) return;
     // 面板未打开时不预热，避免无意义的请求
     if (!document.getElementById(CONFIG.id)) return;
-    tokenPending.add(text);
-    tokenQueue.push(text);
+    tokenQueue.add(text);
     pumpTokenQueue();
+}
+
+function getEntrySortScore(entry, anDepth) {
+    const pos = typeof entry.position === 'number' ? entry.position : 1;
+
+    if (pos === 0) return 100000;
+    if (pos === 1) return 90000;
+    if (pos === 5) return 80000;
+    if (pos === 6) return 70000;
+    if (pos === 4) return entry.depth ?? 4;
+    if (pos === 2) return anDepth + 0.6;
+    if (pos === 3) return anDepth + 0.4;
+    return -9999;
+}
+
+function syncBookSelector() {
+    const selector = document.getElementById('wb-book-selector');
+    if (!selector) return;
+    selector.value = STATE.currentBookName || '';
+    const label = document.querySelector('#wb-trigger-wb-book-selector span');
+    if (label) label.textContent = selector.selectedOptions[0]?.text || '请选择...';
 }
 
 export const Actions = {
     async flushPendingSave() {
-        if (STATE.debouncer) {
-            clearTimeout(STATE.debouncer);
-            STATE.debouncer = null;
-            if (STATE.currentBookName && Array.isArray(STATE.entries)) {
-                await API.saveBookEntries(STATE.currentBookName, STATE.entries);
+        while (pendingEdit || pendingEditSave) {
+            clearTimeout(pendingEditTimer);
+            if (!pendingEditSave) {
+                const edit = pendingEdit;
+                pendingEdit = undefined;
+                pendingEditSave = API.saveBookEntries(edit.name, edit.entries).catch(error => {
+                    pendingEdit ??= edit;
+                    throw error;
+                }).finally(() => { pendingEditSave = undefined; });
             }
+            await pendingEditSave;
         }
     },
 
@@ -94,21 +134,15 @@ export const Actions = {
         return await API.getAllBoundBookNames();
     },
 
-    getEntrySortScore(entry) {
+    sortEntries(entries) {
         const context = getContext();
-        const anDepth = (context.chatMetadata && context.chatMetadata['note_depth'])
-            ?? (context.extensionSettings && context.extensionSettings.note && context.extensionSettings.note.defaultDepth)
-            ?? 4;
-        const pos = typeof entry.position === 'number' ? entry.position : 1;
-
-        if (pos === 0) return 100000; 
-        if (pos === 1) return 90000;  
-        if (pos === 5) return 80000;  
-        if (pos === 6) return 70000;  
-        if (pos === 4) return entry.depth ?? 4;
-        if (pos === 2) return anDepth + 0.6;
-        if (pos === 3) return anDepth + 0.4;
-        return -9999;
+        const anDepth = context.chatMetadata?.note_depth ?? context.extensionSettings?.note?.defaultDepth ?? 4;
+        return entries.sort((a, b) => {
+            const scoreA = getEntrySortScore(a, anDepth);
+            const scoreB = getEntrySortScore(b, anDepth);
+            if (scoreA !== scoreB) return scoreB - scoreA;
+            return (a.order ?? 0) - (b.order ?? 0) || a.uid - b.uid;
+        });
     },
 
     async init() {
@@ -121,33 +155,29 @@ export const Actions = {
 
         es.on(et.SETTINGS_UPDATED, () => { if (document.getElementById(CONFIG.id)) this.refreshAllContext(); });
         es.on(et.WORLDINFO_UPDATED, (name, data) => {
-            if (STATE.currentBookName !== name) return;
-            // 插件自身保存会触发该事件；此时本地 STATE.entries 就是数据源，重载会
-            // 整表重建 DOM（丢失输入焦点、造成卡顿），因此用引用+时间窗比对跳过。
-            const selfSave = STATE.lastSelfSave;
-            if (selfSave && selfSave.name === name && selfSave.data === data && (Date.now() - selfSave.ts) < 5000) return;
-            this.loadBook(name);
+            if (STATE.currentBookName !== name || bookLoad || isOwnWorldInfoWrite(data) || !document.getElementById(CONFIG.id)) return;
+            void this.loadBook(name);
         });
-        es.on(et.CHAT_CHANGED, () => {
-            // 当前聊天绑定已并入绑定映射缓存，切换聊天后必须失效
+        const refreshBindings = () => {
             invalidateBoundBooksCache();
-            if (document.getElementById(CONFIG.id)) this.refreshAllContext();
-        });
-        es.on(et.CHARACTER_SELECTED, () => {
-            invalidateBoundBooksCache();
-            setTimeout(() => {
-                if (document.getElementById(CONFIG.id)) this.refreshAllContext();
-                else this.refreshAllContext();
-            }, 100);
-        });
-        es.on(et.CHARACTER_EDITED, () => { if (document.getElementById(CONFIG.id)) this.refreshAllContext(); });
-        // 角色新增/导入后，绑定的世界书映射缓存需要失效，否则"管理世界书"分组与
-        // "联级删除主要世界书"会看不到新角色的绑定。
-        es.on(et.CHARACTER_PAGE_LOADED, () => { invalidateBoundBooksCache(); });
+            STATE.isManageDirty = true;
+            if (document.getElementById(CONFIG.id)) void this.refreshAllContext();
+        };
+        for (const event of [
+            et.CHAT_CHANGED, et.CHARACTER_SELECTED, et.CHARACTER_EDITED,
+            et.CHARACTER_RENAMED, et.WORLDINFO_SETTINGS_UPDATED,
+        ]) {
+            if (event) es.on(event, refreshBindings);
+        }
+        if (et.CHARACTER_PAGE_LOADED) es.on(et.CHARACTER_PAGE_LOADED, invalidateBoundBooksCache);
 
         // Tokenizer 模型/来源切换后，已缓存的精确 token 数不再可信
         const clearTokenCache = () => {
+            tokenGeneration++;
+            tokenInFlight.clear();
+            this.clearPendingTokenCounts();
             tokenCountCache.clear();
+            this.hydrateTokenCounts();
             UI.onTokensRefined();
         };
         es.on(et.CHATCOMPLETION_SOURCE_CHANGED, clearTokenCache);
@@ -206,7 +236,12 @@ export const Actions = {
     },
 
     async switchView(viewName) {
-        await this.flushPendingSave();
+        try {
+            await this.flushPendingSave();
+        } catch (error) {
+            toastr.error(`保存世界书失败。${error.message}`);
+            return;
+        }
         UI.updateGlider(viewName);
         document.querySelectorAll('.wb-tab').forEach(el => {
             el.classList.toggle('active', el.dataset.tab === viewName);
@@ -242,20 +277,23 @@ export const Actions = {
 
     async loadBook(name) {
         if (!name) return;
-        await this.flushPendingSave();
-        STATE.currentBookName = name;
+        const request = { name };
+        bookLoad = request;
+        this.clearPendingTokenCounts();
 
         try {
+            await this.flushPendingSave();
+            if (bookLoad !== request) return;
+            const version = editVersion;
             const loadedEntries = await API.loadBook(name);
-            if (STATE.currentBookName !== name) return;
+            if (bookLoad !== request) return;
+            await this.flushPendingSave();
+            if (bookLoad !== request) return;
+            // 重读当前书时保留读取期间编辑的条目。
+            if (STATE.currentBookName === name && version !== editVersion) return;
 
-            STATE.entries = loadedEntries;
-            STATE.entries.sort((a, b) => {
-                const scoreA = this.getEntrySortScore(a);
-                const scoreB = this.getEntrySortScore(b);
-                if (scoreA !== scoreB) return scoreB - scoreA;
-                return (a.order ?? 0) - (b.order ?? 0) || a.uid - b.uid;
-            });
+            STATE.currentBookName = name;
+            STATE.entries = this.sortEntries(loadedEntries);
 
             UI.updateHeaderInfo();
             UI.renderList();
@@ -264,13 +302,15 @@ export const Actions = {
             // 让统计行/分析弹窗最终显示精确 token 数（ST 侧带持久缓存，重复加载几乎无开销）
             this.hydrateTokenCounts();
 
-            const selector = document.getElementById('wb-book-selector');
-            if (selector) selector.value = name;
-        } catch (e) {
-            if (STATE.currentBookName === name) {
-                logger.error("Load book failed", e);
-                toastr.error(`无法加载世界书 "${name}"`);
+            syncBookSelector();
+        } catch (error) {
+            if (bookLoad === request) {
+                syncBookSelector();
+                logger.error('Load book failed', error);
+                toastr.error(`无法打开世界书「${name}」。${error.message}`);
             }
+        } finally {
+            if (bookLoad === request) bookLoad = undefined;
         }
     },
 
@@ -278,25 +318,36 @@ export const Actions = {
         const entry = STATE.entries.find(e => e.uid === uid);
         if (!entry) return;
 
+        const { content, comment, disable, constant, excludeRecursion } = entry;
+        const hadKeys = entry.key?.length > 0;
         updater(entry);
-        UI.updateCardStatus && UI.updateCardStatus(uid);
-        // 统计行涉及全量条目遍历，改为防抖刷新，避免每次按键都全量重算
-        UI.scheduleStatsRefresh();
+        const contentChanged = entry.content !== content;
+        if (contentChanged) {
+            editedTokenEntries.add(entry);
+            clearTimeout(tokenEditTimer);
+            tokenEditTimer = setTimeout(() => {
+                for (const editedEntry of editedTokenEntries) scheduleTokenCount(editedEntry.content);
+                editedTokenEntries.clear();
+            }, 300);
+        }
+        if (contentChanged || entry.disable !== disable || entry.constant !== constant ||
+            entry.excludeRecursion !== excludeRecursion || (entry.key?.length > 0) !== hadKeys) {
+            UI.updateCardStatus(uid);
+            UI.scheduleStatsRefresh();
+        }
+        if (contentChanged || entry.comment !== comment) UI.invalidateSearchTextCache(entry);
 
-        // 标题/内容变化后搜索文本缓存失效。这里不触发列表重建：
-        // 编辑过程中卡片保持可见，避免用户正在输入时条目突然消失。
-        UI.invalidateSearchTextCache(entry);
+        this.queueEntrySave();
+        clearTimeout(pendingEditTimer);
+        pendingEditTimer = setTimeout(() => {
+            this.flushPendingSave().catch(error => toastr.error(`保存世界书失败。${error.message}`));
+        }, 1500);
+    },
 
-        if (STATE.debouncer) clearTimeout(STATE.debouncer);
-        const targetBookName = STATE.currentBookName;
-        const targetEntries = STATE.entries;
-
-        STATE.debouncer = setTimeout(() => {
-            STATE.debouncer = null;
-            if (targetBookName && targetEntries) {
-                API.saveBookEntries(targetBookName, targetEntries);
-            }
-        }, 1500); // 延长防抖以减少 I/O
+    queueEntrySave() {
+        if (!STATE.currentBookName) return;
+        editVersion++;
+        pendingEdit = { name: STATE.currentBookName, entries: STATE.entries };
     },
     
     async addNewEntry() {
@@ -309,30 +360,35 @@ export const Actions = {
             comment: '新建条目', disable: false, content: '',
             constant: true, key: [], order: 0, position: 0, depth: 4, probability: 100, selective: true
         };
-        await API.createEntry(STATE.currentBookName, [newEntry]);
-        await this.loadBook(STATE.currentBookName);
+        STATE.entries.unshift(newEntry);
+        this.sortEntries(STATE.entries);
+        this.queueEntrySave();
+        UI.renderList();
+        try {
+            await this.flushPendingSave();
+        } catch (error) {
+            toastr.error(`新增条目保存失败。${error.message}`);
+        }
     },
 
     async deleteEntry(uid) {
+        if (!STATE.currentBookName) return;
         if (!confirm("确定要删除此条目吗？")) return;
-        await API.deleteEntries(STATE.currentBookName, [uid]);
-        await this.loadBook(STATE.currentBookName);
+        STATE.entries = STATE.entries.filter(entry => entry.uid !== uid);
+        this.queueEntrySave();
+        UI.renderList();
+        try {
+            await this.flushPendingSave();
+        } catch (error) {
+            toastr.error(`删除条目保存失败。${error.message}`);
+        }
     },
 
     sortByPriority() {
-        STATE.entries.sort((a, b) => {
-            const scoreA = this.getEntrySortScore(a);
-            const scoreB = this.getEntrySortScore(b);
-            if (scoreA !== scoreB) return scoreB - scoreA;
-            const orderA = a.order ?? 0;
-            const orderB = b.order ?? 0;
-            if (orderA !== orderB) return orderA - orderB;
-            return a.uid - b.uid;
-        });
-
+        if (!STATE.currentBookName) return;
+        this.sortEntries(STATE.entries);
         UI.renderList();
-        API.saveBookEntries(STATE.currentBookName, STATE.entries);
-        toastr.success(`已重新按上下文逻辑重排`);
+        toastr.success('已重新按上下文逻辑重排');
     },
 
     async batchSetExcludeRecursion(uids, value = true) {
@@ -345,7 +401,8 @@ export const Actions = {
             }
         });
         if (modified) {
-            await API.saveBookEntries(STATE.currentBookName, STATE.entries);
+            this.queueEntrySave();
+            await this.flushPendingSave();
             UI.renderGlobalStats();
             uids.forEach(uid => UI.updateCardStatus(uid));
         }
@@ -431,49 +488,38 @@ export const Actions = {
         const chatBook = view.querySelector('#wb-bind-chat').value;
 
         try {
-            // Get current global bindings to compute changes
-            const currentGlobal = await API.getGlobalBindings();
-            const toRemove = currentGlobal.filter(b => !globalBooks.includes(b));
-            const toAdd = globalBooks.filter(b => !currentGlobal.includes(b));
-
-            // Optimistically update local state and UI for immediate feedback
-            STATE.bindings.char.primary = charPrimary || null;
-            STATE.bindings.char.additional = charAdditional;
-            STATE.bindings.global = globalBooks;
-            STATE.bindings.chat = chatBook || null;
-
-            UI.renderBookSelector();
-            UI.renderBindingView();
-
-            // Build all async operations in parallel
-            const promises = [];
-
-            // Primary binding
-            promises.push(setCharBindings('primary', charPrimary || '', !!charPrimary));
-
-            // Auxiliary binding (synchronous but triggers async save)
             const context = getContext();
-            const charId = context.characterId;
-            if (charId || charId === 0) {
-                const charAvatar = context.characters[charId]?.avatar;
-                const charFileName = getCharaFilename(null, { manualAvatarKey: charAvatar });
-                charSetAuxWorlds(charFileName, charAdditional);
+            const avatar = context.characters?.[context.characterId]?.avatar;
+            const fileName = avatar && getCharaFilename(null, { manualAvatarKey: avatar });
+            await setCharBindings('primary', charPrimary, Boolean(charPrimary));
+
+            const previousGlobal = await API.getGlobalBindings();
+            const previousAux = (await API.getCharBindings()).additional;
+            const globalChanged = previousGlobal.length !== globalBooks.length || previousGlobal.some(name => !globalBooks.includes(name));
+            const auxChanged = fileName && (previousAux.length !== charAdditional.length || previousAux.some(name => !charAdditional.includes(name)));
+            if (globalChanged) setGlobalBindings(globalBooks);
+            if (auxChanged) charSetAuxWorlds(fileName, charAdditional, false);
+            if (globalChanged || auxChanged) {
+                try {
+                    await persistSettings();
+                } catch (error) {
+                    if (globalChanged) setGlobalBindings(previousGlobal);
+                    if (auxChanged) charSetAuxWorlds(fileName, previousAux, false);
+                    throw error;
+                }
             }
-
-            // Global bindings - execute in parallel
-            toRemove.forEach(book => promises.push(setCharBindings('global', book, false)));
-            toAdd.forEach(book => promises.push(setCharBindings('global', book, true)));
-
-            // Chat binding
-            promises.push(setCharBindings('chat', chatBook || '', !!chatBook));
-
-            // Wait for all operations to settle
-            await Promise.all(promises);
-
-            // Do not force refresh here; rely on optimistic UI and eventual SETTINGS_UPDATED event
-            toastr.success("绑定设置已保存");
+            if (globalChanged && event_types.WORLDINFO_SETTINGS_UPDATED) {
+                await eventSource.emit(event_types.WORLDINFO_SETTINGS_UPDATED);
+            }
+            await setCharBindings('chat', chatBook, Boolean(chatBook));
+            toastr.success('绑定设置已保存');
         } catch (e) {
             toastr.error('保存失败: ' + e.message);
+        } finally {
+            invalidateBoundBooksCache();
+            STATE.isManageDirty = true;
+            await this.refreshAllContext();
+            if (STATE.currentView === 'binding') UI.renderBindingView();
         }
     },
 
@@ -496,6 +542,12 @@ export const Actions = {
         const cached = tokenCountCache.get(text);
         if (typeof cached === 'number') return cached;
         return estimateTokens(text);
+    },
+
+    clearPendingTokenCounts() {
+        tokenQueue.clear();
+        clearTimeout(tokenEditTimer);
+        editedTokenEntries.clear();
     },
 
     /**
@@ -524,7 +576,12 @@ export const Actions = {
         const [item] = STATE.entries.splice(fromIndex, 1);
         STATE.entries.splice(toIndex, 0, item);
         UI.renderList();
-        await API.saveBookEntries(STATE.currentBookName, STATE.entries);
+        this.queueEntrySave();
+        try {
+            await this.flushPendingSave();
+        } catch (error) {
+            toastr.error(`排序保存失败。${error.message}`);
+        }
     },
 
     async updateMeta(bookName, updater) {
@@ -557,24 +614,29 @@ export const Actions = {
     async deleteBookDirectly(bookName) {
         if (!confirm(`确定要永久删除世界书 "${bookName}" 吗？`)) return;
         try {
-            if (STATE.currentBookName === bookName && STATE.debouncer) {
-                clearTimeout(STATE.debouncer);
-                STATE.debouncer = null;
-            }
+            if (STATE.currentBookName === bookName) await this.flushPendingSave();
             await API.deleteWorldbook(bookName);
             // 删除对应的元数据条目
             if (STATE.metadata[bookName]) {
                 delete STATE.metadata[bookName];
                 await API.saveMetadata(STATE.metadata);
             }
-            if (STATE.currentBookName === bookName) {
-                STATE.currentBookName = null;
-                STATE.entries = [];
-            }
+            this.clearDeletedBook(bookName);
             await this.refreshAllContext();
             STATE.isManageDirty = true;
             UI.renderManageView();
         } catch (e) { toastr.error("删除失败: " + e.message); }
+    },
+
+    clearDeletedBook(name) {
+        if (bookLoad?.name === name) bookLoad = undefined;
+        if (pendingEdit?.name === name) pendingEdit = undefined;
+        if (STATE.currentBookName !== name) return;
+        this.clearPendingTokenCounts();
+        STATE.currentBookName = null;
+        STATE.entries = [];
+        UI.renderList();
+        UI.updateHeaderInfo();
     },
 
     async jumpToEditor(bookName) {
@@ -619,14 +681,22 @@ export const Actions = {
                 if (!Array.isArray(entries)) entries = [];
 
                 let bookName = file.name.replace(/\.(json|wb)$/i, '');
-                const name = prompt("请输入导入后的世界书名称:", bookName);
-                if (!name) return;
+                const requestedName = prompt("请输入导入后的世界书名称:", bookName);
+                if (!requestedName) return;
+                const name = await normalizeBookName(requestedName);
 
-                if (STATE.allBookNames.includes(name)) {
+                const exists = await API.worldbookExists(name);
+                if (exists) {
                     if (!confirm(`世界书 "${name}" 已存在，是否覆盖？`)) return;
                 }
-                if (!STATE.allBookNames.includes(name)) await API.createWorldbook(name);
-                await API.saveBookEntries(name, entries);
+                if (!exists) await API.createWorldbook(name);
+                if (STATE.currentBookName === name) {
+                    STATE.entries = this.sortEntries(entries);
+                    this.queueEntrySave();
+                    await this.flushPendingSave();
+                } else {
+                    await API.saveBookEntries(name, entries);
+                }
                 toastr.success(`导入成功: ${name}`);
                 await this.refreshAllContext();
                 await this.loadBook(name);
@@ -636,9 +706,11 @@ export const Actions = {
     },
 
     async actionExport() {
-        if (!STATE.currentBookName) return toastr.warning("请先选择一本世界书");
+        const name = STATE.currentBookName;
+        if (!name) return toastr.warning("请先选择一本世界书");
         try {
-            const entries = await API.loadBook(STATE.currentBookName);
+            await this.flushPendingSave();
+            const entries = await API.loadBook(name);
             const entriesObj = {};
             entries.forEach(entry => { entriesObj[entry.uid] = entry; });
             const exportData = { entries: entriesObj };
@@ -646,7 +718,7 @@ export const Actions = {
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${STATE.currentBookName}.json`;
+            a.download = `${name}.json`;
             a.click();
             URL.revokeObjectURL(url);
         } catch (e) { toastr.error("导出失败: " + e.message); }
@@ -670,12 +742,7 @@ export const Actions = {
             try {
                 let targetEntries = [...STATE.entries];
                 if (type.startsWith('enabled')) targetEntries = targetEntries.filter(e => !e.disable);
-                targetEntries.sort((a, b) => {
-                    const scoreA = this.getEntrySortScore(a);
-                    const scoreB = this.getEntrySortScore(b);
-                    if (scoreA !== scoreB) return scoreB - scoreA;
-                    return (a.order ?? 0) - (b.order ?? 0) || a.uid - b.uid;
-                });
+                this.sortEntries(targetEntries);
 
                 if (targetEntries.length === 0) return toastr.warning("没有符合条件的条目可导出");
                 const includeTitle = !type.includes('no-title');
@@ -712,23 +779,14 @@ export const Actions = {
         if (!name) return;
         if (STATE.allBookNames.includes(name)) return toastr.warning("该名称已存在");
         try {
-            await API.createWorldbook(name);
+            const created = await API.createWorldbook(name);
             await this.refreshAllContext();
-            await this.loadBook(name);
+            await this.loadBook(created);
         } catch (e) { toastr.error("创建失败: " + e.message); }
     },
 
     async actionDelete() {
-        if (!STATE.currentBookName) return;
-        if (!confirm(`确定要永久删除世界书 "${STATE.currentBookName}" 吗？`)) return;
-        try {
-            if (STATE.debouncer) { clearTimeout(STATE.debouncer); STATE.debouncer = null; }
-            await API.deleteWorldbook(STATE.currentBookName);
-            STATE.currentBookName = null;
-            STATE.entries = [];
-            await this.refreshAllContext();
-            await this.init(); 
-        } catch (e) { toastr.error("删除失败: " + e.message); }
+        if (STATE.currentBookName) await this.deleteBookDirectly(STATE.currentBookName);
     },
 
     async actionRename() {
@@ -739,9 +797,9 @@ export const Actions = {
 
         try {
             await this.flushPendingSave();
-            await API.renameWorldbook(STATE.currentBookName, newName);
+            const renamed = await API.renameWorldbook(STATE.currentBookName, newName);
             await this.refreshAllContext();
-            await this.loadBook(newName);
+            await this.loadBook(renamed);
         } catch (e) { toastr.error("重命名失败: " + e.message); }
     },
 
@@ -796,18 +854,14 @@ export const Actions = {
              if (!(await API.worldbookExists(bookName))) return;
 
              UI.showDeleteWbConfirmModal(bookName, async () => {
+                 if (STATE.currentBookName === bookName) await this.flushPendingSave();
                  await API.deleteWorldbook(bookName);
+                 this.clearDeletedBook(bookName);
                  // 刷新面板数据（书单、下拉框、管理视图）
                  if (document.getElementById(CONFIG.id)) {
                      await this.refreshAllContext();
                      STATE.isManageDirty = true;
                      if (STATE.currentView === 'manage') UI.renderManageView();
-                     if (STATE.currentBookName === bookName) {
-                         STATE.currentBookName = null;
-                         STATE.entries = [];
-                         UI.renderList();
-                         UI.updateHeaderInfo();
-                     }
                  }
              }, async () => {
                  await this.saveGlobalConfig({ deleteWbWithChar: false });
