@@ -553,4 +553,4 @@ function installUnlock({ version, rounds, hash }) {
     else if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', installMenu, { once: true });
     else installMenu();
 }
-installUnlock({"version":"2.7.1","rounds":600000,"hash":"6981a72d5712af27c08340f9ce7c3cc55b2cce4c8956eee82fb981fa5bd42424"});
+installUnlock({"version":"2.7.2","rounds":600000,"hash":"08ca8f6d647179253d3d06c7fd96ceb98738a520de56a9404da128fd0b332a16"});
